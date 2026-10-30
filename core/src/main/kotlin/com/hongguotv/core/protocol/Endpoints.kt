@@ -24,7 +24,7 @@ enum class SignerKind(val id: String) {
 
 /** 端点自带 query 之外，是否还要并入一套公共设备常量。 */
 enum class QueryProfile(val id: String) {
-    /** 并入 [VendorConstants.device]（版本 71332，身份由签名器注入）。内容端点用。 */
+    /** 并入 [VendorConstants.device]（版本取自设备档案，身份由签名器注入）。内容端点用。 */
     DEVICE("device"),
 
     /** 不并入任何公共常量：端点自带全部参数（官网接口、无签名通道）。 */

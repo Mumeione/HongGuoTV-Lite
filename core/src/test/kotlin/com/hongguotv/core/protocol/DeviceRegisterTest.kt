@@ -88,6 +88,18 @@ class DeviceRegisterTest {
         assertEquals("pad", header.getJSONObject("custom").getString("dragon_device_type"))
     }
 
+    /** 包名 / 渠道 / 版本只有一个来源：设备档案（注册、UA、query 同源）。 */
+    @Test
+    fun `header takes package and version from the device profile`() {
+        val profile = DeviceProfile.DEFAULT
+        val header = JSONObject(DeviceRegister.bodyJson(profile, now = 1L)).getJSONObject("header")
+
+        assertEquals(profile.packageName, header.getString("package"))
+        assertEquals(profile.channel, header.getString("channel"))
+        assertEquals(profile.versionCode, header.getInt("version_code"))
+        assertEquals(profile.appVersion, header.getString("app_version"))
+    }
+
     @Test
     fun `headers carry the body md5 and no signature headers`() {
         val body = byteArrayOf(1, 2, 3, 4, 5)

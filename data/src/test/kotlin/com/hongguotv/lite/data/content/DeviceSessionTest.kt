@@ -276,10 +276,34 @@ class DeviceSessionTest {
         session(store, RegisterTransport()).ensure()
         val raw = JSONObject(store.all()[DeviceSession.KEY_REGISTRATION] as String)
         assertEquals("4175314086266699", raw.getString("device_id"))
+        assertEquals("落盘带结构版本，升级迁移靠它", 2, raw.getInt("schema"))
         assertEquals("SM-T580", raw.getJSONObject("profile").getString("model"))
         assertEquals("8.1.0", raw.getJSONObject("profile").getString("os_version"))
         // 身份与档案是一起存的：只存 id 会让下次启动用错机型
         assertEquals(DeviceProfile.DEFAULT.osApi, raw.getJSONObject("profile").getInt("os_api"))
+    }
+
+    /** 旧落盘结构（没有 schema 字段）= 另一套包名/版本/UA：视为未注册，重注册一次。 */
+    @Test
+    fun `a snapshot from the old channel profile is re-registered once`() = runTest {
+        val store = ValidatingMemoryStore(
+            mapOf(
+                DeviceSession.KEY_REGISTRATION to JSONObject()
+                    .put("device_id", "4175314086266699")
+                    .put("install_id", "4175314086270795")
+                    .put("profile", JSONObject().put("model", "SM-T580").put("brand", "samsung")
+                        .put("manufacturer", "samsung").put("os_version", "8.1.0").put("os_api", 27)
+                        .put("build_id", "M1AJQ.T580XXU4CTK1").put("resolution", "1920x1200")
+                        .put("dpi", 240).put("rom", "x").put("rom_version", "y"))
+                    .toString(),
+            ),
+        )
+        val transport = RegisterTransport()
+        val devices = session(store, transport)
+
+        assertNull("旧口径的身份不该继续用", devices.snapshot())
+        devices.ensure()
+        assertEquals("只重注册一次", 1, transport.calls)
     }
 
     @Test

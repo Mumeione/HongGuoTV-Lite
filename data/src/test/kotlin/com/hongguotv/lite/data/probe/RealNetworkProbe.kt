@@ -52,6 +52,13 @@ class RealNetworkProbe {
                 diagnostics = diagnostics,
             )
             val report = ProbeReport()
+            // 渠道口径的闸门：探针跑通才说明 GP 包名/版本/UA 这套注册与签名被接受
+            devices.snapshot()?.let { snapshot ->
+                report.line(
+                    "  profile=${snapshot.profile.model} channel=${snapshot.profile.channel} " +
+                        "app=${snapshot.profile.packageName}/${snapshot.profile.versionCode}",
+                )
+            }
 
             // 1) 搜索：官网 /api/search/result（无签名、服务端分页、一页 10 条）
             val keyword = "万妖图录传"

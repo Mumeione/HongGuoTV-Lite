@@ -230,6 +230,7 @@ class DeviceSession(
     }
 
     private fun encode(snapshot: DeviceSnapshot): String = JSONObject().apply {
+        put("schema", SCHEMA)
         put("device_id", snapshot.identity.deviceId)
         put("install_id", snapshot.identity.installId)
         put("registered_at", snapshot.registeredAt)
@@ -255,39 +256,46 @@ class DeviceSession(
         })
     }.toString()
 
-    private fun decode(raw: String): DeviceSnapshot? = runCatching {
-        val json = JSONObject(raw)
-        val p = json.getJSONObject("profile")
-        val profile = DeviceProfile(
-            model = p.getString("model"),
-            brand = p.getString("brand"),
-            manufacturer = p.getString("manufacturer"),
-            osVersion = p.getString("os_version"),
-            osApi = p.getInt("os_api"),
-            buildId = p.getString("build_id"),
-            resolution = p.getString("resolution"),
-            dpi = p.getInt("dpi"),
-            rom = p.getString("rom"),
-            romVersion = p.getString("rom_version"),
-            displayDensity = p.optString("display_density", "mdpi"),
-            channel = p.optString("channel", "update_64"),
-            cpuAbi = p.optString("cpu_abi", "arm64-v8a"),
-        )
-        val cookies = json.optJSONObject("cookies")?.let { obj ->
-            buildMap { obj.keys().forEach { key -> obj.optString(key).takeIf { it.isNotBlank() }?.let { put(key, it) } } }
-        }.orEmpty()
-        DeviceSnapshot(
-            identity = DeviceIdentity(json.getString("device_id"), json.getString("install_id")),
-            profile = profile,
-            cookies = cookies,
-            registeredAt = json.optLong("registered_at", 0L),
-            renewedAt = json.optLong("renewed_at", 0L),
-        )
-    }.getOrNull()
+    private fun decode(raw: String): DeviceSnapshot? {
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        // 旧结构直接当未注册（迁移规则见 PROTOCOL.md「设备身份」）
+        if (json.optInt("schema", 0) != SCHEMA) return null
+        return runCatching {
+            val p = json.getJSONObject("profile")
+            val profile = DeviceProfile(
+                model = p.getString("model"),
+                brand = p.getString("brand"),
+                manufacturer = p.getString("manufacturer"),
+                osVersion = p.getString("os_version"),
+                osApi = p.getInt("os_api"),
+                buildId = p.getString("build_id"),
+                resolution = p.getString("resolution"),
+                dpi = p.getInt("dpi"),
+                rom = p.getString("rom"),
+                romVersion = p.getString("rom_version"),
+                displayDensity = p.optString("display_density", "mdpi"),
+                channel = p.optString("channel", DeviceProfile.DEFAULT.channel),
+                cpuAbi = p.optString("cpu_abi", "arm64-v8a"),
+            )
+            val cookies = json.optJSONObject("cookies")?.let { obj ->
+                buildMap { obj.keys().forEach { key -> obj.optString(key).takeIf { it.isNotBlank() }?.let { put(key, it) } } }
+            }.orEmpty()
+            DeviceSnapshot(
+                identity = DeviceIdentity(json.getString("device_id"), json.getString("install_id")),
+                profile = profile,
+                cookies = cookies,
+                registeredAt = json.optLong("registered_at", 0L),
+                renewedAt = json.optLong("renewed_at", 0L),
+            )
+        }.getOrNull()
+    }
 
     companion object {
         /** 注册结果在本地库里的键。改名 = 已装机的用户全部重新注册一遍，不要动。 */
         const val KEY_REGISTRATION = "device-registration"
+
+        /** 落盘结构版本。2 = GP 渠道口径；升级规则见 PROTOCOL.md「设备身份」。 */
+        private const val SCHEMA = 2
 
         /** 风控换新的冷却：比"重试"慢得多，比"永远不换"快得多。 */
         const val RENEW_COOLDOWN_MS = 12 * 60 * 60 * 1000L

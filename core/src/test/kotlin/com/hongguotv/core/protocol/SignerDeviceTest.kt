@@ -1,6 +1,7 @@
 package com.hongguotv.core.protocol
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -48,5 +49,23 @@ class SignerDeviceTest {
     fun `no cookies means no empty cookie header`() {
         val signed = FullSuiteSigner(identity, DeviceProfile.DEFAULT).sign(Endpoints["seasonLine"], mapOf("seriesId" to "7"))
         assertFalse(signed.headers.containsKey("Cookie"))
+    }
+
+    /** 版本换了 x-medusa 必须跟着换：它读的是设备档案，不是另一份常量。 */
+    @Test
+    fun medusaFollowsTheProfileVersion() {
+        val base = DeviceProfile.DEFAULT
+        val bumped = base.copy(appVersion = "9.9.9.9", versionCode = 99999)
+        val identity = DeviceIdentity("7123456789012345678", "8123456789012345678")
+        val url = "https://example.com/api?q=1"
+        val signer = Signer(identity, base, { 1_800_500_000_000L }, { 0.5 })
+        // medusa 只支持 hash branch 0（生产里 sign() 会调 ticket 找到这样一个 ts）
+        var ts = 1_800_500_000
+        while (signer.branch("q=1", null, ts) != 0) ts++
+
+        val current = signer.medusa(url, null, ts)
+        val other = Signer(identity, bumped, { 1_800_500_000_000L }, { 0.5 }).medusa(url, null, ts)
+
+        assertNotEquals("档案版本不同，签名必须不同", current, other)
     }
 }
