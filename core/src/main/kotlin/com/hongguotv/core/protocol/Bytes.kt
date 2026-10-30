@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.core.protocol
 
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.zip.GZIPOutputStream
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -30,3 +32,7 @@ internal fun aes(mode: String, key: ByteArray, iv: ByteArray, data: ByteArray): 
 internal fun xor(a: ByteArray, b: ByteArray) = ByteArray(a.size) { (a[it].u() xor b[it % b.size].u()).toByte() }
 internal fun rol(v: Int, n: Int) = Integer.rotateLeft(v, n)
 internal fun ror(v: Int, n: Int) = Integer.rotateRight(v, n)
+
+/** 请求体压缩。压缩与 stub 的先后顺序见 PROTOCOL.md「端点表」，这里只提供字节操作。 */
+internal fun gzipBytes(data: ByteArray): ByteArray =
+    ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(data) } }.toByteArray()

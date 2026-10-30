@@ -18,6 +18,10 @@ object Fields {
         const val MESSAGE = "message"
         const val MESSAGE_CAP = "Message"
         const val DATA = "data"
+
+        /** 批量取流的业务状态另有一层：`BaseResp.StatusCode`（263175/263176 = 该换设备）。 */
+        const val BASE_RESP = "BaseResp"
+        const val STATUS_CODE = "StatusCode"
     }
 
     /** 卡片：搜索结果、相关作品 cell、联想里都复用这套字段（部分缺失属正常）。 */
@@ -107,6 +111,18 @@ object Fields {
         const val QUALITY = "quality"
         const val KEY_SEED = "key_seed"
         const val SPADE_A = "spade_a"
+
+        /**
+         * 批量端点（multi_video_model）的两层：桶级 `expire_time`（epoch 秒）与内层
+         * `video_list`（数组，清晰度在 [VIDEO_META]、密钥在 [ENCRYPT_INFO]）。
+         */
+        const val EXPIRE_TIME = "expire_time"
+        const val VIDEO_META = "video_meta"
+        const val DEFINITION = "definition"
+        const val ENCRYPT_INFO = "encrypt_info"
+
+        /** DASH 形态：只有分片视频/音轨，没有 muxed 的 `video_list`。 */
+        const val DYNAMIC_VIDEO_LIST = "dynamic_video_list"
 
         /** 这些编码在 Android 的 MP4 提取器里可能只有音轨没有视频轨，必须排除。 */
         val INCOMPATIBLE_CODECS = setOf("bytevc2", "bvc2")

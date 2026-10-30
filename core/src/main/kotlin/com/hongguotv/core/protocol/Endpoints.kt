@@ -67,13 +67,21 @@ data class Endpoint(
     val query: List<Pair<String, String>>,
     val bodyTemplate: String?,
     /**
-     * POST 的 body 不是模板拼出来的 JSON，而是调用方给的二进制（设备注册的
-     * `ttEncrypt(gzip(JSON))`）。这类端点没有 body 模板，`resolvedBody` 返回 null。
+     * POST 的 body 由调用方直接给（表里没有模板）：设备注册是 `ttEncrypt(gzip(JSON))`，
+     * 取流批量端点是「vid 列表 + 场景」拼出来的 JSON——两者都不可能写成静态模板。
+     * 这类端点 `resolvedBody` 返回 null，body 走 `RequestSigner.signWithBody`。
      */
     val binary: Boolean = false,
+    /** 备用 host 的完整地址（只换 host，path 不变）；null = 没有备源。 */
+    val fallbackBase: String? = null,
+    /** POST body 发送前 gzip；与 `x-ss-stub` 的关系见 PROTOCOL.md「端点表」。 */
+    val gzipBody: Boolean = false,
 ) {
     /** 最终请求地址：base 的占位符填好（无占位符时等于 base）。query 不在这里拼。 */
     fun url(values: Map<String, String>): String = fill(base, values)
+
+    /** 同一个端点换到备用 host 的副本；没有备源时返回 null。 */
+    fun onFallbackHost(): Endpoint? = fallbackBase?.let { copy(base = it, fallbackBase = null) }
 
     fun resolvedQuery(values: Map<String, String>): List<Pair<String, String>> =
         query.map { (key, value) -> key to fill(value, values) }
@@ -143,6 +151,15 @@ object Endpoints {
         if (method == HttpMethod.GET) require(body == null) { "端点 $id 是 GET，不该有 body 模板" }
         require(!(binary && body != null)) { "端点 $id 的 binary 与 body 模板不能并存" }
 
+        val gzipBody = o.optBoolean("gzip", false)
+        require(!gzipBody || method == HttpMethod.POST) { "端点 $id 只有 POST 能压缩 body" }
+
+        // 备用 host：只在连不通时换地址，path 与 query 一字不动（签名按换后的 URL 重算）
+        val fallbackBase = o.optString("fallbackHost", "").takeIf { it.isNotBlank() }?.let { key ->
+            val fallback = hosts[key] ?: throw IllegalArgumentException("端点 $id 引用了未知 fallbackHost：$key")
+            fallback + path
+        }
+
         val queryJson = o.optJSONArray("query") ?: JSONArray()
         val query = (0 until queryJson.length()).map { i ->
             val pair = queryJson.getJSONArray(i)
@@ -159,6 +176,8 @@ object Endpoints {
             query = query,
             bodyTemplate = body,
             binary = binary,
+            fallbackBase = fallbackBase,
+            gzipBody = gzipBody,
         )
     }
 

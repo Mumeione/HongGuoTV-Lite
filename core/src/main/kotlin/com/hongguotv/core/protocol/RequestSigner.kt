@@ -21,6 +21,16 @@ interface RequestSigner {
     val kind: SignerKind
 
     fun sign(endpoint: Endpoint, values: Map<String, String>): SignedRequest
+
+    /**
+     * 自带 body 的签名：用于 `binary` 端点（body 是动态拼出来的，表里写不成模板）。
+     *
+     * 压缩与 `x-ss-stub` 的先后顺序是**协议约束**（见 PROTOCOL.md「端点表」），
+     * 所以两者都落在这里：压缩完再签，stub 自然覆盖实际发出的字节。
+     * 默认实现直接拒绝——无签名通道没有 body 语义，静默忽略会让调用方以为请求发出去了。
+     */
+    fun signWithBody(endpoint: Endpoint, values: Map<String, String>, body: ByteArray?): SignedRequest =
+        throw IllegalArgumentException("端点 ${endpoint.id} 的签名通道 ${kind.id} 不接受自带 body")
 }
 
 /** 按端点的 queryProfile 组装参数表；顺序 = 公共常量 → 端点参数，签名覆盖这个顺序。 */
@@ -50,16 +60,34 @@ class FullSuiteSigner internal constructor(
 
     override val kind = SignerKind.FULL
 
-    override fun sign(endpoint: Endpoint, values: Map<String, String>): SignedRequest {
+    override fun sign(endpoint: Endpoint, values: Map<String, String>): SignedRequest =
+        signWithBody(endpoint, values, null)
+
+    override fun signWithBody(
+        endpoint: Endpoint,
+        values: Map<String, String>,
+        body: ByteArray?,
+    ): SignedRequest {
         require(endpoint.signer == kind) {
             "端点 ${endpoint.id} 声明用 ${endpoint.signer.id}，不该走 ${kind.id}"
         }
-        val request = crypto.sign(
-            endpoint.url(values),
-            endpoint.mergedQuery(values, identity, profile),
-            endpoint.resolvedBody(values),
-        )
-        return SignedRequest(endpoint.method, request.url, request.headers, request.body)
+        val raw = body ?: endpoint.resolvedBody(values)
+        // 空 body 的 POST 在上游看来是畸形请求，比不发更糟；GET 带 body 同理（签名覆盖的字节
+        // 与传输层实际发送的不一致，谁也说不清服务端会怎么读）。
+        require(raw != null || endpoint.method == HttpMethod.GET) {
+            "端点 ${endpoint.id} 是 POST，必须自带 body"
+        }
+        require(raw == null || endpoint.method == HttpMethod.POST) {
+            "端点 ${endpoint.id} 是 GET，不接受 body"
+        }
+        val sent = raw?.let { if (endpoint.gzipBody) gzipBytes(it) else it }
+        val request = crypto.sign(endpoint.url(values), endpoint.mergedQuery(values, identity, profile), sent)
+        val headers = if (endpoint.gzipBody) {
+            request.headers + ("Content-Encoding" to "gzip")
+        } else {
+            request.headers
+        }
+        return SignedRequest(endpoint.method, request.url, headers, request.body)
     }
 }
 
@@ -126,4 +154,12 @@ class SignerRegistry(
 
     fun sign(endpointId: String, values: Map<String, String>): SignedRequest =
         forEndpoint(endpointId).sign(Endpoints[endpointId], values)
+
+    /** 自带 body 的端点（取流批量）：body 由 data 层拼，签名与压缩都在这条路上完成。 */
+    fun sign(endpointId: String, values: Map<String, String>, body: ByteArray?): SignedRequest =
+        forEndpoint(endpointId).signWithBody(Endpoints[endpointId], values, body)
+
+    /** 指定端点对象的签名：备用 host 是 `Endpoint` 的副本，按 id 取不到。 */
+    fun sign(endpoint: Endpoint, values: Map<String, String>, body: ByteArray?): SignedRequest =
+        forKind(endpoint.signer).signWithBody(endpoint, values, body)
 }

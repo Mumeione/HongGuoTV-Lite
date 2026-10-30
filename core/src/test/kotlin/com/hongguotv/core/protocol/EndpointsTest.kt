@@ -19,10 +19,13 @@ class EndpointsTest {
     @Test
     fun bundledTableLoads() {
         assertEquals(
-            setOf("deviceRegister", "suggest", "seasonLine", "detail", "siteSearch", "videoModel"),
+            setOf(
+                "deviceRegister", "suggest", "seasonLine", "detail", "siteSearch", "videoModel",
+                "videoMultiPlayer", "videoMultiPreload",
+            ),
             Endpoints.all.keys,
         )
-        assertEquals(setOf("content", "stream", "site", "log"), Endpoints.hosts.keys)
+        assertEquals(setOf("content", "stream", "reading", "api5", "site", "log"), Endpoints.hosts.keys)
     }
 
     @Test
@@ -141,6 +144,58 @@ class EndpointsTest {
         assertTrue(error.message.orEmpty().contains("nope"))
     }
 
+    /** 批量取流：主 host = reading，备源 = api5（两族互通），body 自带且 gzip。 */
+    @Test
+    fun batchStreamEndpointsUseReadingWithApi5Fallback() {
+        listOf("videoMultiPlayer", "videoMultiPreload").forEach { id ->
+            val endpoint = Endpoints[id]
+            assertEquals("$id 走完整套件", SignerKind.FULL, endpoint.signer)
+            assertEquals("$id 并入公共设备常量", QueryProfile.DEVICE, endpoint.queryProfile)
+            assertEquals("$id 是 POST", HttpMethod.POST, endpoint.method)
+            assertTrue("$id 的 body 由调用方给", endpoint.binary)
+            assertNull("$id 没有 body 模板", endpoint.bodyTemplate)
+            assertTrue("$id 要 gzip", endpoint.gzipBody)
+            assertTrue("$id 的 query 为空（参数全在 body 里）", endpoint.query.isEmpty())
+            assertTrue("$id 主 host 是 reading：${endpoint.base}", endpoint.base.startsWith("https://reading.snssdk.com/"))
+            val fallback = endpoint.onFallbackHost()
+            assertTrue(
+                "$id 的备源是 api5-normal：${fallback?.base}",
+                fallback != null && fallback.base.startsWith("https://api5-normal.fqnovel.com/"),
+            )
+            assertEquals(
+                "$id 的备用地址沿用同一个 path",
+                "https://api5-normal.fqnovel.com" + endpoint.base.substringAfter("https://reading.snssdk.com"),
+                fallback!!.base,
+            )
+        }
+    }
+
+    @Test
+    fun fallbackHostIsOnlyUsedWhenAsked() {
+        val endpoint = Endpoints["videoMultiPlayer"]
+        assertNull("路径没切换时不该有备源副本的二段跳", endpoint.onFallbackHost()!!.onFallbackHost())
+        assertEquals(
+            "https://api5-normal.fqnovel.com/novel/player/multi_video_model/player/v1",
+            endpoint.onFallbackHost()!!.base,
+        )
+    }
+
+    @Test
+    fun gzipOnGetIsRejected() {
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            Endpoints.load(tableOf(GZIP_ON_GET))
+        }
+        assertTrue("报错要点名压缩：${error.message}", error.message.orEmpty().contains("压缩"))
+    }
+
+    @Test
+    fun unknownFallbackHostIsRejected() {
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            Endpoints.load(tableOf(UNKNOWN_FALLBACK))
+        }
+        assertTrue(error.message.orEmpty().contains("fallback"))
+    }
+
     private fun tableOf(endpoint: String): String =
         """{"hosts":{"h":"https://example.com"},"endpoints":{"bad":$endpoint}}"""
 
@@ -158,5 +213,11 @@ class EndpointsTest {
 
         const val UNKNOWN_HOST =
             """{"host":"nope","path":"/p","method":"GET","signer":"full","queryProfile":"device","query":[]}"""
+
+        const val GZIP_ON_GET =
+            """{"host":"h","path":"/p","method":"GET","signer":"full","queryProfile":"device","query":[],"gzip":true}"""
+
+        const val UNKNOWN_FALLBACK =
+            """{"host":"h","fallbackHost":"nope","path":"/p","method":"POST","signer":"full","queryProfile":"device","query":[],"binary":true}"""
     }
 }
