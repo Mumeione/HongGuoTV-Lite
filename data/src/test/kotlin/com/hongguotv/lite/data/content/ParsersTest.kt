@@ -3,6 +3,7 @@ package com.hongguotv.lite.data.content
 import com.hongguotv.core.model.ContentFilter
 import com.hongguotv.core.model.Series
 import com.hongguotv.core.port.UpstreamError
+import com.hongguotv.core.protocol.Fields
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -238,5 +239,68 @@ class ParsersTest {
         assertThrows(UpstreamError.Shape::class.java) {
             Parsers.fallbackUrl(JSONObject().put("video_model", JSONObject().put("fallback_api", "http://cdn.example/v.mp4")))
         }
+    }
+
+    // ---------- 批量端点（multi_video_model）的两种形态 ----------
+
+    /** 批量桶内的 `video_list` 是数组：清晰度在 video_meta、密钥在 encrypt_info，要拍平成对象形态。 */
+    @Test
+    fun arrayVideoListIsFlattenedIntoTheLegacyShape() {
+        val item = fun(def: String, codec: String, url: String) = JSONObject()
+            .put("main_url", url)
+            .put("video_meta", JSONObject().put("definition", def).put("vheight", 0).put("codec_type", codec))
+            .put("encrypt_info", JSONObject().put("encrypt", true).put("spade_a", "spade-$def"))
+        val info = JSONObject().put(
+            "video_list",
+            JSONArray(listOf(
+                item("360p", "bytevc2", "https://cdn.example/360.mp4"),
+                item("720p", "bytevc1", "https://cdn.example/720.mp4"),
+                item("1080p", "h264", "https://cdn.example/1080.mp4"),
+            )),
+        )
+
+        val rows = Parsers.qualityRowsFromInfo(info)
+
+        assertEquals("不兼容编码要丢，其余按高度降序", listOf(1080, 720), rows.map { it.height })
+        assertEquals("h264", rows[0].codecType)
+        assertEquals("https://cdn.example/1080.mp4", rows[0].json.str(Fields.Stream.MAIN_URL))
+        assertEquals("密钥要拍平到 spade_a", "spade-1080p", rows[0].json.str(Fields.Stream.SPADE_A))
+    }
+
+    /** 对象形态（旧端点二跳回来）走同一入口，行为不变。 */
+    @Test
+    fun objectVideoListStillWorksThroughTheSameEntry() {
+        val info = JSONObject().put("video_list", videoList(Triple(720, "h264", "https://a/1")))
+        assertEquals(listOf(720), Parsers.qualityRowsFromInfo(info).map { it.height })
+    }
+
+    @Test
+    fun videoModelAcceptsBothStringAndObject() {
+        assertEquals("https://cdn.example/v.mp4", Parsers.fallbackUrl(JSONObject()
+            .put("video_model", """{"fallback_api":"https://cdn.example/v.mp4"}""")))
+        assertEquals("https://cdn.example/v.mp4", Parsers.fallbackUrl(JSONObject()
+            .put("video_model", JSONObject().put("fallback_api", "https://cdn.example/v.mp4"))))
+        assertThrows(UpstreamError.Shape::class.java) { Parsers.videoModel(JSONObject()) }
+    }
+
+    @Test
+    fun multiEntrySelectsTheBucketByVid() {
+        val data = JSONObject()
+            .put("100", JSONObject().put("expire_time", 1))
+            .put("200", JSONObject().put("expire_time", 2))
+        assertEquals(2, Parsers.multiEntry(data, "200").optInt("expire_time"))
+        assertThrows(UpstreamError.Shape::class.java) { Parsers.multiEntry(data, "300") }
+    }
+
+    /** DASH：只有分片视频/音轨，没有 muxed 的 video_list。 */
+    @Test
+    fun dashOnlyIsRecognisedSeparately() {
+        val dash = JSONObject().put(
+            "dynamic_video_list",
+            JSONArray().put(JSONObject().put("main_url", "https://cdn.example/v-only.mp4")),
+        )
+        assertTrue(Parsers.isDashOnly(dash))
+        assertFalse(Parsers.isDashOnly(JSONObject().put("video_list", JSONArray())))
+        assertFalse(Parsers.isDashOnly(JSONObject().put("video_list", videoList(Triple(720, "h264", "https://a/1")))))
     }
 }

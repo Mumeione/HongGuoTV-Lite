@@ -94,13 +94,7 @@ class DiagnosticsPipelineTest {
     @Test
     fun streamEmitsResolveAndDecryptStages() = runTest {
         val record = Recording()
-        val repo = repository(record) { request ->
-            when {
-                request.url.contains("/novel/player/video_model/") -> videoModelBody()
-                request.url.startsWith("https://example.com/") -> badSeedFallback()
-                else -> throw IOException("未预期的请求：${request.url}")
-            }
-        }
+        val repo = repository(record, respond = streamResponder { badSeedFallback() })
 
         assertFailsWith<UpstreamError.Decrypt> { repo.stream("123", 720) }
 
@@ -113,13 +107,7 @@ class DiagnosticsPipelineTest {
     @Test
     fun resolveFailureIsReportedBeforeDecrypt() = runTest {
         val record = Recording()
-        val repo = repository(record) { request ->
-            when {
-                request.url.contains("/novel/player/video_model/") -> videoModelBody()
-                request.url.startsWith("https://example.com/") -> """{"video_info":{}}"""
-                else -> throw IOException("未预期的请求：${request.url}")
-            }
-        }
+        val repo = repository(record, respond = streamResponder { """{"video_info":{}}""" })
 
         assertFailsWith<UpstreamError.Shape> { repo.stream("123", 720) }
 
@@ -134,17 +122,17 @@ class DiagnosticsPipelineTest {
     @Test
     fun streamReportsWhenNoCodecIsSupported() = runTest {
         val record = Recording()
-        val repo = repository(record, decoders = DecoderCapabilities { false }) { request ->
-            when {
-                request.url.contains("/novel/player/video_model/") -> videoModelBody()
-                request.url.startsWith("https://example.com/") -> streamBody(
+        val repo = repository(
+            record,
+            decoders = DecoderCapabilities { false },
+            respond = streamResponder {
+                streamBody(
                     JSONObject()
                         .put("v0", JSONObject().put("vheight", 1080).put("codec_type", "bytevc1").put("main_url", "https://example.com/high"))
                         .put("v1", JSONObject().put("vheight", 480).put("codec_type", "bytevc1").put("main_url", "https://example.com/low")),
                 )
-                else -> throw IOException("未预期的请求：${request.url}")
-            }
-        }
+            },
+        )
 
         val info = repo.stream("123", 720)
 
@@ -159,18 +147,18 @@ class DiagnosticsPipelineTest {
     @Test
     fun streamAllowsUnknownCodecAndReportsIt() = runTest {
         val record = Recording()
-        val repo = repository(record, decoders = DecoderCapabilities { false }) { request ->
-            when {
-                request.url.contains("/novel/player/video_model/") -> videoModelBody()
-                request.url.startsWith("https://example.com/") -> streamBody(
+        val repo = repository(
+            record,
+            decoders = DecoderCapabilities { false },
+            respond = streamResponder {
+                streamBody(
                     JSONObject().put(
                         "v0",
                         JSONObject().put("vheight", 720).put("codec_type", "av1").put("main_url", "https://example.com/av1"),
                     ),
                 )
-                else -> throw IOException("未预期的请求：${request.url}")
-            }
-        }
+            },
+        )
 
         val info = repo.stream("123", 720)
 
@@ -264,6 +252,25 @@ class DiagnosticsPipelineTest {
     private fun streamBody(videoList: JSONObject): String = JSONObject()
         .put("video_info", JSONObject().put("data", JSONObject().put("video_list", videoList)))
         .toString()
+
+    /**
+     * 取流的两条通道：批量端点回一个与旧端点同构的桶（桶内是 `video_model`），
+     * 二跳地址交给 [fallback]。四段打点与走哪条通道无关，测试因此只看阶段。
+     */
+    private fun streamResponder(fallback: (SignedRequest) -> String): (SignedRequest) -> String = { request ->
+        when {
+            request.url.contains("/multi_video_model/") -> {
+                val model = JSONObject(videoModelBody()).optJSONObject("data")?.opt("video_model") ?: JSONObject()
+                JSONObject()
+                    .put("BaseResp", JSONObject().put("StatusCode", 0)).put("code", 0)
+                    .put("data", JSONObject().put("123", JSONObject().put("video_model", model)))
+                    .toString()
+            }
+            request.url.contains("/novel/player/video_model/") -> videoModelBody()
+            request.url.startsWith("https://example.com/") -> fallback(request)
+            else -> throw IOException("未预期的请求：${request.url}")
+        }
+    }
 
     /** key_seed 不是合法 base64：能走到 DECRYPT 段，并在那一段失败。 */
     private fun badSeedFallback(): String = JSONObject()

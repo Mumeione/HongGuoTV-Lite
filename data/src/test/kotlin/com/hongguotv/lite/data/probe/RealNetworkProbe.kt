@@ -89,7 +89,7 @@ class RealNetworkProbe {
                 it.seasons.take(5).forEach { s -> report.line("  - ${s.id} ${s.title}") }
             }
 
-            // 4) 取流：video_model（video_id 单值）→ fallback → 解密
+            // 4) 取流：multi_video_model（批量）→ 桶内地址 → 解密；端点级失败会自动回退旧单 vid 端点
             //    身份被拉黑时回 200 空体；这里用匿名身份，重试几次排除偶发网络抖动。
             val vid = detail?.episodes?.firstOrNull()?.vid ?: return@runBlocking
             var stream: StreamInfo? = null
@@ -118,6 +118,22 @@ class RealNetworkProbe {
                     s.close()
                 }
             }
+
+            // 4b) 连取 6 集：旧实现第 1-2 集之后就被风控拦住，这条才是重构的验收口径。
+            //     批量端点会一次带回"当前 + 后续两集"，后面几集应当命中缓存、不再发签名请求。
+            val episodes = detail?.episodes?.take(6).orEmpty()
+            var ok = 0
+            for (episode in episodes) {
+                val info = report.step<StreamInfo>("STREAM.EP#${episode.index}", episode.vid) {
+                    content.stream(episode.vid, maxHeight = 1080)
+                }
+                if (info != null) {
+                    ok++
+                    report.line("  #${episode.index} ${info.height ?: "-"}p ${info.url.substringAfter("://").substringBefore('/')}")
+                }
+                kotlinx.coroutines.delay(300)
+            }
+            if (episodes.isNotEmpty()) report.line("  连续 ${episodes.size} 集：成功 $ok")
 
             // 5) 联想：输入辅助，允许为空
             val suggestions = report.step<List<Suggestion>>("SUGGEST", "庆") { content.suggest("庆") }

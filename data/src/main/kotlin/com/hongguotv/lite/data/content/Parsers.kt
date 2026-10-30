@@ -236,17 +236,80 @@ internal object Parsers {
      * 解不出合法地址抛 Shape——宁可响亮失败，不拿空串往下走。
      */
     fun fallbackUrl(entry: JSONObject): String {
-        val model = entry.optJSONObject(Fields.Stream.VIDEO_MODEL)
-            ?: runCatching { JSONObject(entry.str(Fields.Stream.VIDEO_MODEL)) }.getOrElse { throw UpstreamError.Shape("video_model") }
+        val model = videoModel(entry)
         val raw = model.opt(Fields.Stream.FALLBACK_API)
         val fallback = when (raw) {
             is JSONObject -> raw.str(Fields.Stream.FALLBACK_API)
             is JSONArray -> raw.optString(0)
+            null -> ""
             else -> runCatching { JSONObject(raw.toString()).str(Fields.Stream.FALLBACK_API) }.getOrDefault(raw.toString())
         }
         if (!fallback.startsWith("https://")) throw UpstreamError.Shape(Fields.Stream.FALLBACK_API)
         return fallback
     }
+
+    /**
+     * 内层 `video_model`：批量端点给的是**字符串化 JSON**，旧端点给对象；两种都认。
+     * 它同时是"桶内地址来源"与"解析入口"，所以单独成函数，不再各写一遍。
+     */
+    fun videoModel(entry: JSONObject): JSONObject = when (val raw = entry.opt(Fields.Stream.VIDEO_MODEL)) {
+        is JSONObject -> raw
+        is String -> runCatching { JSONObject(raw) }.getOrElse { throw UpstreamError.Shape(Fields.Stream.VIDEO_MODEL) }
+        else -> throw UpstreamError.Shape(Fields.Stream.VIDEO_MODEL)
+    }
+
+    /** 批量响应 `data` 里按 vid 取桶；缺这一条说明服务端没给该集（挂掉/无版权），按结构错处理。 */
+    fun multiEntry(data: JSONObject, vid: String): JSONObject =
+        data.optJSONObject(vid) ?: throw UpstreamError.Shape("data.$vid")
+
+    /**
+     * 取流信息的 `video_list`：**两种形态**。
+     * - 对象：键就是清晰度标签（旧端点二跳回来的是这种）；
+     * - 数组：每档一个对象，清晰度在 `video_meta.definition`、密钥在 `encrypt_info.spade_a`
+     *   （批量端点内层是这种，2026-10-30 抓包）。
+     *
+     * 数组形态在这里**拍平成对象形态的字段名**（main_url / codec_type / spade_a），
+     * 下游选档与解密因此只有一套代码。
+     */
+    fun qualityRowsFromInfo(info: JSONObject): List<QualityRow> = when (val list = info.opt(Fields.Stream.VIDEO_LIST)) {
+        is JSONObject -> qualityRows(list)
+        is JSONArray -> qualityRows(list)
+        else -> emptyList()
+    }
+
+    fun qualityRows(rows: JSONArray): List<QualityRow> = rows.objects()
+        .mapNotNull(::arrayRow)
+        .sortedByDescending { it.height }
+
+    /** 数组形态的一档 → 与对象形态同名的扁平行；不支持的编码直接丢。 */
+    private fun arrayRow(item: JSONObject): QualityRow? {
+        val url = item.str(Fields.Stream.MAIN_URL)
+        if (url.isEmpty()) return null
+        val meta = item.optJSONObject(Fields.Stream.VIDEO_META)
+        val codec = meta?.str(Fields.Stream.CODEC_TYPE).orEmpty().ifEmpty { item.str(Fields.Stream.CODEC_TYPE) }
+        if (incompatible(codec)) return null
+        // 高度口径与对象形态一致：definition 优先，逐层退到 vheight/quality，最后才交给 qualityNumber 兜底
+        val heightText = meta?.str(Fields.Stream.DEFINITION).orEmpty()
+            .ifEmpty { meta?.optInt(Fields.Stream.VHEIGHT, 0)?.takeIf { it > 0 }?.toString().orEmpty() }
+            .ifEmpty { item.str(Fields.Stream.VHEIGHT) }
+            .ifEmpty { item.str(Fields.Stream.QUALITY) }
+        val seed = item.optJSONObject(Fields.Stream.ENCRYPT_INFO)?.str(Fields.Stream.SPADE_A).orEmpty()
+            .ifEmpty { item.str(Fields.Stream.SPADE_A) }
+        val flat = JSONObject()
+            .put(Fields.Stream.MAIN_URL, url)
+            .put(Fields.Stream.CODEC_TYPE, codec)
+            .put(Fields.Stream.SPADE_A, seed)
+        return QualityRow(qualityNumber(heightText), codec, flat)
+    }
+
+    /** 这些编码在 Android 的 MP4 提取器里可能只有音轨没有视频轨：两种形态共用一条判据。 */
+    private fun incompatible(codecType: String): Boolean =
+        codecType.lowercase() in Fields.Stream.INCOMPATIBLE_CODECS
+
+    /** DASH 形态：没有 muxed 的 `video_list`，只有分片视频/音轨。短剧不走，认出来是为了说清原因。 */
+    fun isDashOnly(info: JSONObject): Boolean =
+        info.opt(Fields.Stream.VIDEO_LIST) == null &&
+            (info.optJSONArray(Fields.Stream.DYNAMIC_VIDEO_LIST)?.length() ?: 0) > 0
 
     /** "720P"/"1920"/"v0" → 质量数字。legacy 编码位缺失时按 key 兜底（旧行为）。 */
     fun qualityNumber(value: String): Int = Regex("2160|1440|1080|720|576|540|480|360").find(value)?.value?.toInt()
@@ -268,8 +331,7 @@ internal object Parsers {
         videoList.keys().asSequence()
             .mapNotNull { key -> videoList.optJSONObject(key)?.let { key to it } }
             .filter { (_, o) ->
-                o.str(Fields.Stream.MAIN_URL).isNotEmpty() &&
-                    o.str(Fields.Stream.CODEC_TYPE).lowercase() !in Fields.Stream.INCOMPATIBLE_CODECS
+                o.str(Fields.Stream.MAIN_URL).isNotEmpty() && !incompatible(o.str(Fields.Stream.CODEC_TYPE))
             }
             .map { (key, o) ->
                 QualityRow(

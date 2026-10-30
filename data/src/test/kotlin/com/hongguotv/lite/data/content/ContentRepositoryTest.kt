@@ -36,9 +36,11 @@ class ContentRepositoryTest {
     private class FakeTransport(val respond: (SignedRequest) -> String) : HttpTransport {
         val urls = mutableListOf<String>()
         val methods = mutableListOf<HttpMethod>()
+        val requests = mutableListOf<SignedRequest>()
         override suspend fun text(request: SignedRequest): String {
             urls += request.url
             methods += request.method
+            requests += request
             return respond(request)
         }
     }
@@ -127,6 +129,78 @@ class ContentRepositoryTest {
         .put("video_info", JSONObject().put("data", JSONObject().put("video_list", videoList)))
         .toString()
 
+    /**
+     * 旧端点响应 → 批量响应：把同一个 `video_model` 放进 vid 桶。
+     * 批量桶内结构与旧端点同构，这是重构的立足点，测试也按这条事实搭。
+     */
+    private fun multiFrom(legacy: String = videoModelResponse(), vids: List<String> = listOf("123")): String {
+        val root = JSONObject(legacy)
+        val model = root.optJSONObject("data")?.opt("video_model") ?: JSONObject()
+        val buckets = JSONObject()
+        vids.forEach { vid ->
+            buckets.put(vid, JSONObject().put("expire_time", 1_900_000_000L).put("video_model", model))
+        }
+        return JSONObject()
+            .put("BaseResp", JSONObject().put("StatusCode", 0))
+            .put("code", root.optInt("code", 0))
+            .put("data", buckets)
+            .toString()
+    }
+
+    /** 一组清晰度同时喂给"批量 → 二跳"这条路：选档逻辑与传输通道无关。 */
+    private fun streamRoute(videoList: JSONObject): (SignedRequest) -> String = { request ->
+        when {
+            request.url.contains("/multi_video_model/") -> multiFrom(vids = requestVids(request))
+            request.url.contains("/novel/player/video_model/") -> videoModelResponse()
+            request.url.startsWith("https://example.com/") -> streamInfo(videoList)
+            else -> throw IOException("未预期的请求：${request.url}")
+        }
+    }
+
+    /** 批量响应的"桶内自带 video_list"形态：每集一个桶，地址按 vid 区分。 */
+    private fun multiDirect(vids: List<String>): String {
+        val buckets = JSONObject()
+        vids.forEach { vid ->
+            buckets.put(
+                vid,
+                JSONObject()
+                    .put("expire_time", 1_900_000_000L)
+                    .put(
+                        "video_model",
+                        JSONObject()
+                            .put("status", 10).put("video_id", vid).put("url_expire", 1_900_000_000L)
+                            .put(
+                                "video_list",
+                                JSONArray(listOf(
+                                    JSONObject()
+                                        .put("main_url", "https://cdn.example/$vid-720.mp4")
+                                        .put(
+                                            "video_meta",
+                                            JSONObject().put("definition", "720p").put("vheight", 720)
+                                                .put("codec_type", "h264"),
+                                        ),
+                                )),
+                            ),
+                    ),
+            )
+        }
+        return JSONObject()
+            .put("BaseResp", JSONObject().put("StatusCode", 0))
+            .put("code", 0)
+            .put("data", buckets)
+            .toString()
+    }
+
+    /** 批量请求体里的 vid（gzip 解开后读 `mixed_video_id_map`）。 */
+    private fun requestVids(request: SignedRequest): List<String> {
+        val json = java.util.zip.GZIPInputStream(request.body!!.inputStream()).use { input ->
+            JSONObject(input.readBytes().toString(Charsets.UTF_8))
+        }
+        val bucket = json.getJSONObject("mixed_video_id_map")
+        val ids = bucket.getJSONArray(bucket.keys().next())
+        return (0 until ids.length()).map { ids.getString(it) }
+    }
+
     private fun route(
         request: SignedRequest,
         search: String,
@@ -139,6 +213,7 @@ class ContentRepositoryTest {
         request.url.contains("/incent_resource/suggestion") -> suggest
         request.url.contains("/reading/bookapi/plan/") -> plan
         request.url.contains("/novel/player/video_detail/") -> detail
+        request.url.contains("/multi_video_model/") -> multiFrom(model, requestVids(request))
         request.url.contains("/novel/player/video_model/") -> model
         request.url.startsWith("https://example.com/") -> streamInfo(JSONObject()
             .put("v0", JSONObject().put("vheight", 1080).put("codec_type", "h264").put("main_url", "https://example.com/a.mp4")))
@@ -498,15 +573,9 @@ class ContentRepositoryTest {
 
     @Test
     fun streamSelectsCompatibleQualityAndReportsFallback() = runTest {
-        val repo = repository { request ->
-            when {
-                request.url.contains("/novel/player/video_model/") -> videoModelResponse()
-                request.url.startsWith("https://example.com/") -> streamInfo(JSONObject()
-                    .put("v0", JSONObject().put("vheight", 720).put("codec_type", "bytevc2").put("main_url", "https://example.com/bad"))
-                    .put("v1", JSONObject().put("vheight", 1080).put("codec_type", "bytevc1").put("main_url", "https://example.com/hevc")))
-                else -> throw IOException("未预期的请求：${request.url}")
-            }
-        }
+        val repo = repository(respond = streamRoute(JSONObject()
+            .put("v0", JSONObject().put("vheight", 720).put("codec_type", "bytevc2").put("main_url", "https://example.com/bad"))
+            .put("v1", JSONObject().put("vheight", 1080).put("codec_type", "bytevc1").put("main_url", "https://example.com/hevc"))))
         val info = repo.stream("123", 720)
         // 唯一兼容档 1080 超出请求上限：仍选它，但 fellBack 必须如实报告
         assertEquals("https://example.com/hevc", info.url)
@@ -516,16 +585,10 @@ class ContentRepositoryTest {
 
     @Test
     fun streamPrefersCompatibleWithinLimit() = runTest {
-        val repo = repository { request ->
-            when {
-                request.url.contains("/novel/player/video_model/") -> videoModelResponse()
-                request.url.startsWith("https://example.com/") -> streamInfo(JSONObject()
-                    .put("v0", JSONObject().put("vheight", 720).put("codec_type", "bytevc2").put("main_url", "https://example.com/bad"))
-                    .put("v1", JSONObject().put("vheight", 480).put("codec_type", "h264").put("main_url", "https://example.com/avc"))
-                    .put("v2", JSONObject().put("vheight", 1080).put("codec_type", "bytevc1").put("main_url", "https://example.com/hevc")))
-                else -> throw IOException("未预期的请求：${request.url}")
-            }
-        }
+        val repo = repository(respond = streamRoute(JSONObject()
+            .put("v0", JSONObject().put("vheight", 720).put("codec_type", "bytevc2").put("main_url", "https://example.com/bad"))
+            .put("v1", JSONObject().put("vheight", 480).put("codec_type", "h264").put("main_url", "https://example.com/avc"))
+            .put("v2", JSONObject().put("vheight", 1080).put("codec_type", "bytevc1").put("main_url", "https://example.com/hevc"))))
         val info = repo.stream("123", 720)
         assertEquals("https://example.com/avc", info.url)
         assertEquals(480, info.height)
@@ -534,15 +597,9 @@ class ContentRepositoryTest {
 
     @Test
     fun streamSkipsCodecsTheDeviceCannotDecode() = runTest {
-        val repo = repository(decoders = DecoderCapabilities { it == VideoCodec.AVC }) { request ->
-            when {
-                request.url.contains("/novel/player/video_model/") -> videoModelResponse()
-                request.url.startsWith("https://example.com/") -> streamInfo(JSONObject()
-                    .put("v0", JSONObject().put("vheight", 1080).put("codec_type", "bytevc1").put("main_url", "https://example.com/hevc"))
-                    .put("v1", JSONObject().put("vheight", 480).put("codec_type", "h264").put("main_url", "https://example.com/avc")))
-                else -> throw IOException("未预期的请求：${request.url}")
-            }
-        }
+        val repo = repository(decoders = DecoderCapabilities { it == VideoCodec.AVC }, respond = streamRoute(JSONObject()
+            .put("v0", JSONObject().put("vheight", 1080).put("codec_type", "bytevc1").put("main_url", "https://example.com/hevc"))
+            .put("v1", JSONObject().put("vheight", 480).put("codec_type", "h264").put("main_url", "https://example.com/avc"))))
         val info = repo.stream("123", 1080)
         assertEquals("只支持 AVC 的设备要落到 AVC 档", "https://example.com/avc", info.url)
         assertEquals(480, info.height)
@@ -551,15 +608,9 @@ class ContentRepositoryTest {
 
     @Test
     fun streamPrefersAvcAtTheSameHeight() = runTest {
-        val repo = repository { request ->
-            when {
-                request.url.contains("/novel/player/video_model/") -> videoModelResponse()
-                request.url.startsWith("https://example.com/") -> streamInfo(JSONObject()
-                    .put("v0", JSONObject().put("vheight", 720).put("codec_type", "bytevc1").put("main_url", "https://example.com/hevc"))
-                    .put("v1", JSONObject().put("vheight", 720).put("codec_type", "h264").put("main_url", "https://example.com/avc")))
-                else -> throw IOException("未预期的请求：${request.url}")
-            }
-        }
+        val repo = repository(respond = streamRoute(JSONObject()
+            .put("v0", JSONObject().put("vheight", 720).put("codec_type", "bytevc1").put("main_url", "https://example.com/hevc"))
+            .put("v1", JSONObject().put("vheight", 720).put("codec_type", "h264").put("main_url", "https://example.com/avc"))))
         val info = repo.stream("123", 1080)
         assertEquals("同高度要优先 AVC", "https://example.com/avc", info.url)
     }
@@ -567,15 +618,9 @@ class ContentRepositoryTest {
     /** 已知能解的档优先于未知编码：只支持 AVC 的设备上，1080 的未知编码不能盖掉 720 AVC。 */
     @Test
     fun streamPrefersKnownCodecOverUnknown() = runTest {
-        val repo = repository(decoders = DecoderCapabilities { it == VideoCodec.AVC }) { request ->
-            when {
-                request.url.contains("/novel/player/video_model/") -> videoModelResponse()
-                request.url.startsWith("https://example.com/") -> streamInfo(JSONObject()
-                    .put("v0", JSONObject().put("vheight", 1080).put("codec_type", "av1").put("main_url", "https://example.com/unknown"))
-                    .put("v1", JSONObject().put("vheight", 720).put("codec_type", "h264").put("main_url", "https://example.com/avc")))
-                else -> throw IOException("未预期的请求：${request.url}")
-            }
-        }
+        val repo = repository(decoders = DecoderCapabilities { it == VideoCodec.AVC }, respond = streamRoute(JSONObject()
+            .put("v0", JSONObject().put("vheight", 1080).put("codec_type", "av1").put("main_url", "https://example.com/unknown"))
+            .put("v1", JSONObject().put("vheight", 720).put("codec_type", "h264").put("main_url", "https://example.com/avc"))))
         val info = repo.stream("123", 1080)
         assertEquals("已知能解的档要优先于未知编码", "https://example.com/avc", info.url)
         assertEquals(720, info.height)
@@ -584,15 +629,9 @@ class ContentRepositoryTest {
     /** 所有档都超上限时的最低档也要同高度 AVC 优先，不能按 JSON key 顺序碰运气。 */
     @Test
     fun streamPrefersAvcWhenEveryTierIsOverTheLimit() = runTest {
-        val repo = repository { request ->
-            when {
-                request.url.contains("/novel/player/video_model/") -> videoModelResponse()
-                request.url.startsWith("https://example.com/") -> streamInfo(JSONObject()
-                    .put("v0", JSONObject().put("vheight", 480).put("codec_type", "bytevc1").put("main_url", "https://example.com/hevc"))
-                    .put("v1", JSONObject().put("vheight", 480).put("codec_type", "h264").put("main_url", "https://example.com/avc")))
-                else -> throw IOException("未预期的请求：${request.url}")
-            }
-        }
+        val repo = repository(respond = streamRoute(JSONObject()
+            .put("v0", JSONObject().put("vheight", 480).put("codec_type", "bytevc1").put("main_url", "https://example.com/hevc"))
+            .put("v1", JSONObject().put("vheight", 480).put("codec_type", "h264").put("main_url", "https://example.com/avc"))))
         val info = repo.stream("123", 360)
         assertEquals("https://example.com/avc", info.url)
         assertTrue(info.fellBack)
@@ -600,26 +639,178 @@ class ContentRepositoryTest {
 
     @Test
     fun entirelyIncompatibleSourceFailsWithShape() = runTest {
-        val repo = repository { request ->
-            when {
-                request.url.contains("/novel/player/video_model/") -> videoModelResponse()
-                request.url.startsWith("https://example.com/") -> streamInfo(JSONObject()
-                    .put("v0", JSONObject().put("vheight", 720).put("codec_type", "ByteVC2").put("main_url", "https://example.com/bad")))
-                else -> throw IOException("未预期的请求：${request.url}")
-            }
-        }
+        val repo = repository(respond = streamRoute(JSONObject()
+            .put("v0", JSONObject().put("vheight", 720).put("codec_type", "ByteVC2").put("main_url", "https://example.com/bad"))))
         assertFailsWith<UpstreamError.Shape> { repo.stream("123", 720) }
     }
 
     @Test
-    fun streamUsesTheSingleVideoIdRouteWithTheInjectedIdentity() = runTest {
+    fun streamUsesTheBatchRouteWithTheInjectedIdentity() = runTest {
         val repo = repository { request -> route(request, search = "") }
         repo.stream("123", 1080)
         val first = transport!!.urls.first()
-        assertTrue(first.startsWith("https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/"))
+        assertTrue(
+            "首选批量端点（reading.snssdk.com）：$first",
+            first.startsWith("https://reading.snssdk.com/novel/player/multi_video_model/player/v1"),
+        )
         // 身份是注入的那一对；内置的固定值已被平台拉黑（字面量：LEGACY 已收进 core 测试作用域）
         assertTrue("必须带注入的 device_id：$first", first.contains("device_id=${identity.deviceId}"))
         assertFalse("不能带内置身份：$first", first.contains("1905892595378490"))
+    }
+
+    /** 批量请求要带"当前 + 后续两集"：顺序表来自详情，凑不出就只发自己。 */
+    @Test
+    fun batchCarriesTheCurrentAndTheNextTwoEpisodes() = runTest {
+        val repo = repository { request -> route(request, search = "", detail = videoDetailResponse()) }
+        repo.detail("7") // 顺序：100、500、900
+        repo.stream("500", 720)
+
+        val batch = transport!!.requests.first { it.url.contains("/multi_video_model/") }
+        assertEquals(listOf("500", "900"), requestVids(batch))
+        assertTrue("必须是 POST", batch.method == HttpMethod.POST)
+        assertTrue("body 要 gzip：${batch.headers}", batch.headers["Content-Encoding"] == "gzip")
+    }
+
+    /** 同批里其它集在第一次响应里就带了 video_list：预取必须命中缓存，不再发一次签名请求。 */
+    @Test
+    fun prefetchHitsTheBatchCacheWithoutASecondRequest() = runTest {
+        val repo = repository { request ->
+            when {
+                request.url.contains("/novel/player/video_detail/") -> videoDetailResponse()
+                request.url.contains("/multi_video_model/") -> multiDirect(requestVids(request))
+                else -> throw IOException("未预期的请求：${request.url}")
+            }
+        }
+        repo.detail("7") // 顺序：100、500、900 —— 批量请求因此一次带回三集
+        val transport = transport!!
+        val first = repo.stream("100", 720)
+        assertEquals("https://cdn.example/100-720.mp4", first.url)
+        val afterFirst = transport.requests.size
+
+        val next = repo.stream("500", 720)
+        assertEquals("预取不该再发请求", afterFirst, transport.requests.size)
+        assertEquals("https://cdn.example/500-720.mp4", next.url)
+    }
+
+    /** 批量端点结构性失败 → 回退旧端点；用户侧的播放不受影响。 */
+    @Test
+    fun batchFailureFallsBackToTheLegacyEndpoint() = runTest {
+        var multiCalls = 0
+        val repo = repository { request ->
+            when {
+                request.url.contains("/multi_video_model/") -> {
+                    multiCalls++
+                    """{"BaseResp":{"StatusCode":0},"code":0,"data":{}}"""
+                }
+                request.url.contains("/novel/player/video_model/") -> videoModelResponse()
+                request.url.startsWith("https://example.com/") -> streamInfo(JSONObject()
+                    .put("v0", JSONObject().put("vheight", 720).put("codec_type", "h264").put("main_url", "https://example.com/a.mp4")))
+                else -> throw IOException("未预期的请求：${request.url}")
+            }
+        }
+        val info = repo.stream("123", 720)
+
+        assertEquals("https://example.com/a.mp4", info.url)
+        assertEquals(1, multiCalls)
+        assertTrue(
+            "回退必须真的打旧端点：${transport!!.urls}",
+            transport!!.urls.any { it.contains("/novel/player/video_model/") },
+        )
+    }
+
+    /** 连续两次端点级失败后粘住旧端点：不能每集都白等一次批量请求。 */
+    @Test
+    fun repeatedBatchFailuresStickToTheLegacyEndpoint() = runTest {
+        var multiCalls = 0
+        val repo = repository { request ->
+            when {
+                request.url.contains("/multi_video_model/") -> {
+                    multiCalls++
+                    """{"BaseResp":{"StatusCode":0},"code":0,"data":{}}"""
+                }
+                request.url.contains("/novel/player/video_model/") -> videoModelResponse()
+                request.url.startsWith("https://example.com/") -> streamInfo(JSONObject()
+                    .put("v0", JSONObject().put("vheight", 720).put("codec_type", "h264").put("main_url", "https://example.com/a.mp4")))
+                else -> throw IOException("未预期的请求：${request.url}")
+            }
+        }
+        listOf("100", "500", "900").forEach { repo.stream(it, 720) }
+
+        assertEquals("两次失败后不再试批量", 2, multiCalls)
+    }
+
+    /** 风控失败不换端点：那是这台设备被拦，多打一次旧端点只会加重画像。 */
+    @Test
+    fun batchRiskControlDoesNotFallBackToTheLegacyEndpoint() = runTest {
+        val repo = repository { """{"BaseResp":{"StatusCode":263175},"code":0,"data":{}}""" }
+
+        val error = assertFailsWith<UpstreamError.RiskControl> { repo.stream("123", 1080) }
+
+        assertEquals(263175, error.code)
+        assertEquals("风控只该发一次请求", 1, transport!!.urls.size)
+    }
+
+    /** 只有 DASH 分片时明确报 `dynamic_video_list`，不混进"video_list 结构变了"。 */
+    @Test
+    fun dashOnlyResponseFailsWithAnExplicitPath() = runTest {
+        val dash = JSONObject().put("video_model", JSONObject().put(
+            "dynamic_video_list",
+            JSONArray().put(JSONObject().put("main_url", "https://cdn.example/v-only.mp4")),
+        ))
+        val repo = repository { request ->
+            when {
+                request.url.contains("/multi_video_model/") -> JSONObject()
+                    .put("BaseResp", JSONObject().put("StatusCode", 0)).put("code", 0)
+                    .put("data", JSONObject().put("123", dash))
+                    .toString()
+                request.url.contains("/novel/player/video_model/") -> JSONObject()
+                    .put("code", 0).put("data", dash).toString()
+                else -> throw IOException("未预期的请求：${request.url}")
+            }
+        }
+
+        val error = assertFailsWith<UpstreamError.Shape> { repo.stream("123", 720) }
+        assertEquals("dynamic_video_list", error.path)
+    }
+
+    /** 主 host 连不通时换 api5 备源重签一次，用户侧不感知。 */
+    @Test
+    fun multiFallsBackToTheApi5HostWhenReadingIsUnreachable() = runTest {
+        val repo = repository { request ->
+            when {
+                request.url.startsWith("https://reading.snssdk.com/") ->
+                    throw UpstreamError.Network(IOException("unreachable"))
+                request.url.startsWith("https://api5-normal.fqnovel.com/") -> multiDirect(requestVids(request))
+                else -> throw IOException("未预期的请求：${request.url}")
+            }
+        }
+
+        val info = repo.stream("100", 720)
+
+        assertEquals("https://cdn.example/100-720.mp4", info.url)
+        assertEquals("主备各一次", 2, transport!!.urls.size)
+        assertTrue("第二次必须走备源：${transport!!.urls}", transport!!.urls[1].startsWith("https://api5-normal.fqnovel.com/"))
+    }
+
+    /** 当前请求的那一集不进缓存：重进播放必须重新取，缓存只服务"同批带回的其它集"。 */
+    @Test
+    fun theRequestedEpisodeIsNotCached() = runTest {
+        val repo = repository { request -> multiDirect(requestVids(request)) }
+
+        repo.stream("100", 720)
+        repo.stream("100", 720)
+
+        assertEquals("当前集不该命中缓存", 2, transport!!.requests.size)
+    }
+
+    /** 200 空体是设备被拦，不是端点坏了：一次请求都不多打，也不回退。 */
+    @Test
+    fun emptyBodyDoesNotFallBackToTheLegacyEndpoint() = runTest {
+        val repo = repository { throw UpstreamError.EmptyBody() }
+
+        assertFailsWith<UpstreamError.EmptyBody> { repo.stream("123", 720) }
+
+        assertEquals("空体不该换端点", 1, transport!!.urls.size)
     }
 
     @Test

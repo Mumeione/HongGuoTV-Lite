@@ -19,10 +19,8 @@ import com.hongguotv.core.port.VideoCodec
 import com.hongguotv.core.port.isRiskControl
 import com.hongguotv.core.protocol.Fields
 import com.hongguotv.core.protocol.FullSuiteSigner
-import com.hongguotv.core.protocol.HttpMethod
-import com.hongguotv.core.protocol.MediaCrypto
-import com.hongguotv.core.protocol.SignedRequest
 import com.hongguotv.core.protocol.PlainSigner
+import com.hongguotv.core.protocol.SignedRequest
 import com.hongguotv.core.protocol.SignerRegistry
 import com.hongguotv.lite.data.diagnostics.stageTimed
 import com.hongguotv.lite.data.diagnostics.stageTimedSuspend
@@ -59,6 +57,8 @@ class ContentRepository(
      */
     private val decoders: DecoderCapabilities,
     private val diagnostics: DiagnosticsPort = SilentDiagnostics,
+    /** 时间源。取流缓存的过期判断要走它，单测才能把"5 分钟后"拨快。 */
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : ContentPort {
 
     /**
@@ -73,6 +73,23 @@ class ContentRepository(
 
     @Volatile
     private var applied: DeviceSnapshot? = null
+
+    /**
+     * 取流。签名走 [signers] 的当前值（身份可能被换新），因此传的是函数而不是快照；
+     * 第二跳的 UA 与注册档案同源。
+     */
+    private val streams = StreamResolver(
+        http = http,
+        sign = { endpoint, values, body ->
+            diagnostics.stageTimed(DiagnosticsPort.Stage.SIGN, endpoint.id) {
+                signers.sign(endpoint, values, body)
+            }
+        },
+        decoders = decoders,
+        userAgent = { applied?.profile?.userAgent },
+        diagnostics = diagnostics,
+        clock = clock,
+    )
 
     init {
         // 启动时已有注册结果就先用上：首个请求不必等一次 ensure 的挂起
@@ -118,6 +135,12 @@ class ContentRepository(
     private fun sign(endpoint: String, values: Map<String, String>): SignedRequest =
         diagnostics.stageTimed(DiagnosticsPort.Stage.SIGN, endpoint) {
             signers.sign(endpoint, values)
+        }
+
+    /** 自带 body 的签名（批量取流）：压缩与 `x-ss-stub` 都在签名器里按实际发出的字节完成。 */
+    private fun sign(endpoint: String, values: Map<String, String>, body: ByteArray?): SignedRequest =
+        diagnostics.stageTimed(DiagnosticsPort.Stage.SIGN, endpoint) {
+            signers.sign(endpoint, values, body)
         }
 
     // 官网搜索请求统一节流（最少间隔 400ms）。Mutex 保证并发安全（旧实现靠 synchronized + sleep）。
@@ -228,6 +251,8 @@ class ContentRepository(
             )
             Detail(series, vids.mapIndexed { index, vid -> Episode(vid, index) })
         }
+        // 批量取流要"当前 + 后续两集"：顺序表只有详情有这个信息，落在这里给 stream 用
+        streams.rememberOrder(detail.series.id, detail.episodes.map { it.vid })
         diagnostics.event("detail.loaded", mapOf("episodes" to detail.episodes.size, "season" to detail.series.season))
         return detail
     }
@@ -355,127 +380,10 @@ class ContentRepository(
 
     // ---------- 取流 ----------
 
-    override suspend fun stream(vid: String, maxHeight: Int): StreamInfo = withDevice { streamOnce(vid, maxHeight) }
+    /** 取流的状态与编排都在 [StreamResolver]；这里只负责"先确保有身份，再交给它"。 */
+    override suspend fun stream(vid: String, maxHeight: Int): StreamInfo =
+        withDevice { streams.stream(vid, maxHeight) }
 
-    private suspend fun streamOnce(vid: String, maxHeight: Int): StreamInfo {
-        require(SeriesIds.ID.matches(vid)) { "剧集 id 无效：$vid" }
-        // 播放地址第一候选：/novel/player/video_model/v1/，body 只认 video_id 单值。
-        // 空响应体（设备被拉黑 / 网关拦下）由 HTTP 层抛 EmptyBody——绝不能当成功往下解析。
-        val signed = sign("videoModel", mapOf("vid" to vid))
-        val raw = http.text(signed)
-        val entry = diagnostics.stageTimed(DiagnosticsPort.Stage.PARSE, "stream.model") {
-            val envelope = runCatching { JSONObject(raw) }.getOrElse { throw UpstreamError.Shape("body") }
-            val code = envelope.optInt(Fields.Envelope.CODE_CAP, envelope.optInt(Fields.Envelope.CODE, 0))
-            if (code != 0) throw UpstreamError.RiskControl(code)
-            envelope.optJSONObject(Fields.Envelope.DATA) ?: throw UpstreamError.Shape("data")
-        }
-        // 第二跳（fallback_api）是取流的解析段：慢了、换域名了、结构变了都在这里露出来。
-        // `fallbackUrl` 的结构错也算 RESOLVE：它回答的是"地址从哪来"。
-        val info = diagnostics.stageTimedSuspend(DiagnosticsPort.Stage.RESOLVE, "stream.fallback") {
-            val fallback = Parsers.fallbackUrl(entry)
-            // 第二跳是无签名 GET，但 UA 仍然用注册档案那份（不能从平板切回手机）
-            val headers = applied?.profile?.let { mapOf("User-Agent" to it.userAgent) }.orEmpty()
-            runCatchingIo {
-                JSONObject(http.text(SignedRequest(HttpMethod.GET, fallback, headers, null)))
-                    .optJSONObject(Fields.Stream.VIDEO_INFO)?.optJSONObject(Fields.Envelope.DATA)
-            }.getOrNull() ?: throw UpstreamError.Shape("video_info.data")
-        }
-        val rows = diagnostics.stageTimed(DiagnosticsPort.Stage.PARSE, "stream.videoList") {
-            val videoList = info.optJSONObject(Fields.Stream.VIDEO_LIST) ?: throw UpstreamError.Shape("video_list")
-            Parsers.qualityRows(videoList).also { if (it.isEmpty()) throw UpstreamError.Shape("video_list") }
-        }
-        val unknownCodecs = rows.map { it.codecType }.distinct().filter { Parsers.videoCodec(it) == null }
-        if (unknownCodecs.isNotEmpty()) {
-            diagnostics.event(
-                "stream.codec_unknown",
-                mapOf("types" to unknownCodecs.joinToString(",") { it.ifBlank { "(missing)" } }),
-            )
-        }
-        val pick = pickQuality(rows, maxHeight)
-        val selected = pick.row
-        val item = selected.json
-        var url = Parsers.cleanUrl(item.str(Fields.Stream.MAIN_URL))
-        val seed = info.str(Fields.Stream.KEY_SEED)
-        if (seed.isNotEmpty()) {
-            url = diagnostics.stageTimed(DiagnosticsPort.Stage.DECRYPT, "stream.url") {
-                runCatching { MediaCrypto.decryptUrl(url, seed) }.getOrElse { throw UpstreamError.Decrypt("url") }
-            }
-        }
-        diagnostics.stageTimed(DiagnosticsPort.Stage.PARSE, "stream.mainUrl") {
-            if (!url.startsWith("https://") && !url.startsWith("http://")) throw UpstreamError.Shape("main_url")
-        }
-        val key = item.str(Fields.Stream.SPADE_A).takeIf { it.isNotEmpty() }?.let { seedValue ->
-            diagnostics.stageTimed(DiagnosticsPort.Stage.DECRYPT, "stream.key") {
-                runCatching { MediaCrypto.deriveKey(seedValue) }.getOrElse { throw UpstreamError.Decrypt("key") }
-            }
-        }
-        // 一个支持档都没有：退回整张表的最低档，并把原因留给诊断（播放器能不能解由它最终判定）
-        if (pick.codecUnsupported) {
-            diagnostics.event(
-                "stream.codec_unsupported",
-                mapOf(
-                    "available" to rows.map { it.codecType }.distinct().joinToString(","),
-                    "height" to selected.height,
-                ),
-            )
-        }
-        diagnostics.event(
-            "stream.selected",
-            mapOf(
-                "height" to selected.height,
-                "fellBack" to pick.overLimit,
-                "encrypted" to (key != null),
-                "qualities" to rows.size,
-            ),
-        )
-        return StreamInfo(
-            url = url,
-            key = key,
-            height = selected.height.takeIf { it > 0 },
-            fellBack = pick.overLimit,
-        )
-    }
-
-    private data class QualityPick(
-        val row: QualityRow,
-        /** 所有可选档位都超出 [maxHeight]：这是"兼容资源"。 */
-        val overLimit: Boolean,
-        /** 没有任何已知档位的编码被设备支持，只能退回最低档碰运气。 */
-        val codecUnsupported: Boolean,
-    )
-
-    /**
-     * 选档：先过滤设备解不了的已知编码，再取不超过上限的最高档（同高度 AVC 优先）。
-     * 已知编码一档都不可用时才试**未知编码**——上游新增编码默认放行，但不能盖掉已知能解的档；
-     * 连未知档也没有才退回整张表的最低档，并让调用方记"编码不受支持"。
-     */
-    private fun pickQuality(rows: List<QualityRow>, maxHeight: Int): QualityPick {
-        val supported = rows.filter { it.codec?.let(decoders::supports) == true }
-        val unknown = rows.filter { it.codec == null }
-        pickWithin(supported, maxHeight)?.let { return QualityPick(it, overLimit = false, codecUnsupported = false) }
-        pickWithin(unknown, maxHeight)?.let { return QualityPick(it, overLimit = false, codecUnsupported = false) }
-        supported.lastOrNull()?.let { return QualityPick(pickLowest(supported), overLimit = true, codecUnsupported = false) }
-        unknown.lastOrNull()?.let { return QualityPick(pickLowest(unknown), overLimit = true, codecUnsupported = false) }
-        val lowest = pickLowest(rows)
-        return QualityPick(lowest, overLimit = lowest.height > maxHeight, codecUnsupported = true)
-    }
-
-    /** 候选里取不超过上限的最高档；同高度 AVC 优先（AVC 的兼容性最好）。 */
-    private fun pickWithin(rows: List<QualityRow>, maxHeight: Int): QualityRow? {
-        val within = rows.filter { it.height <= maxHeight }
-        if (within.isEmpty()) return null
-        return preferAvcAt(within.first().height, within)
-    }
-
-    /** 候选里取最低档；同高度同样优先 AVC，不能按 JSON key 顺序碰运气。 */
-    private fun pickLowest(rows: List<QualityRow>): QualityRow = preferAvcAt(rows.last().height, rows)
-
-    private fun preferAvcAt(height: Int, rows: List<QualityRow>): QualityRow {
-        val sameHeight = rows.filter { it.height == height }
-        return sameHeight.firstOrNull { it.codec == VideoCodec.AVC } ?: sameHeight.first()
-    }
-
-    private val QualityRow.codec: VideoCodec? get() = Parsers.videoCodec(codecType)
 
     private companion object {
         /** 官网请求最少间隔：补搜多季时限流的实测安全值（旧行为）。 */
