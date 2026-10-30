@@ -23,6 +23,8 @@ internal object VendorConstants {
     fun device(
         identity: DeviceIdentity,
         profile: DeviceProfile = DeviceProfile.DEFAULT,
+        /** 注册时用的 cdid；空 = 还没有身份（无签名通道），用一个进程内占位值。 */
+        cdid: String = "",
     ): LinkedHashMap<String, String> = linkedMapOf(
         "iid" to identity.installId,
         "device_id" to identity.deviceId,
@@ -53,7 +55,7 @@ internal object VendorConstants {
         "player_so_load" to "1",
         "is_android_pad_screen" to "1",
         // 遥测类：官方每请求实时变化，我们按 spec 用固定值把形状填满
-        "cdid" to CDID,
+        "cdid" to cdid.ifEmpty { CDID },
         "normal_session_cnt_in_day" to "1",
         "cold_start_session_cnt_in_day" to "1",
         "normal_session_cnt_in_life" to "1",

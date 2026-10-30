@@ -107,13 +107,16 @@ object DeviceRegister {
         now: Long = System.currentTimeMillis(),
         randomId: () -> String = { UUID.randomUUID().toString() },
         random: Random = SECURE,
-    ): ByteArray = ttEncrypt(gzip(bodyJson(profile, now, randomId).toByteArray(Charsets.UTF_8)), random)
+        /** 注册用的 cdid。必须与之后 query 里的 cdid 是同一个值（官方就是同一个）。 */
+        cdid: String? = null,
+    ): ByteArray = ttEncrypt(gzip(bodyJson(profile, now, randomId, cdid).toByteArray(Charsets.UTF_8)), random)
 
     /** 明文 JSON（拆出来是为了单测能直接断言字段，不必每次解密）。 */
     fun bodyJson(
         profile: DeviceProfile,
         now: Long = System.currentTimeMillis(),
         randomId: () -> String = { UUID.randomUUID().toString() },
+        cdid: String? = null,
     ): String {
         val header = JSONObject().apply {
             put("display_name", "红果免费短剧")
@@ -144,7 +147,7 @@ object DeviceRegister {
             put("sim_serial_number", JSONArray())
             put("rom", profile.rom)
             put("rom_version", profile.romVersion)
-            put("cdid", randomId())
+            put("cdid", cdid ?: randomId())
             put("sig_hash", SIG_HASH)
             put("openudid", randomId().replace("-", "").take(16).padEnd(16, '0'))
             put("clientudid", randomId())

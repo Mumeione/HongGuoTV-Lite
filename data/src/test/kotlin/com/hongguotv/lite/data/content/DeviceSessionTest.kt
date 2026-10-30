@@ -283,6 +283,19 @@ class DeviceSessionTest {
         assertEquals(DeviceProfile.DEFAULT.osApi, raw.getJSONObject("profile").getInt("os_api"))
     }
 
+    /** 注册用的 cdid 要落盘并复用到 query：注册 body 与请求各用一个随机值就是自相矛盾。 */
+    @Test
+    fun `the registration cdid is persisted for later queries`() = runTest {
+        val store = ValidatingMemoryStore()
+        val devices = session(store, RegisterTransport())
+
+        val snapshot = devices.ensure()
+
+        assertTrue("cdid 不能为空", snapshot.cdid.isNotBlank())
+        val raw = JSONObject(store.all()[DeviceSession.KEY_REGISTRATION] as String)
+        assertEquals("落盘的 cdid 要与内存态一致", snapshot.cdid, raw.getString("cdid"))
+    }
+
     /** 旧落盘结构（没有 schema 字段）= 另一套包名/版本/UA：视为未注册，重注册一次。 */
     @Test
     fun `a snapshot from the old channel profile is re-registered once`() = runTest {

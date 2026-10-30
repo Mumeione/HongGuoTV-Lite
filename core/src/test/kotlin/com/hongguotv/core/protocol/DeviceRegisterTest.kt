@@ -92,12 +92,13 @@ class DeviceRegisterTest {
     @Test
     fun `header takes package and version from the device profile`() {
         val profile = DeviceProfile.DEFAULT
-        val header = JSONObject(DeviceRegister.bodyJson(profile, now = 1L)).getJSONObject("header")
+        val header = JSONObject(DeviceRegister.bodyJson(profile, now = 1L, cdid = "cdid-1")).getJSONObject("header")
 
         assertEquals(profile.packageName, header.getString("package"))
         assertEquals(profile.channel, header.getString("channel"))
         assertEquals(profile.versionCode, header.getInt("version_code"))
         assertEquals(profile.appVersion, header.getString("app_version"))
+        assertEquals("cdid 由调用方给，不能另生成一个", "cdid-1", header.getString("cdid"))
     }
 
     @Test

@@ -38,9 +38,10 @@ private fun Endpoint.mergedQuery(
     values: Map<String, String>,
     identity: DeviceIdentity,
     profile: DeviceProfile = DeviceProfile.DEFAULT,
+    cdid: String = "",
 ): LinkedHashMap<String, String> {
     val merged = LinkedHashMap<String, String>()
-    if (queryProfile == QueryProfile.DEVICE) merged.putAll(VendorConstants.device(identity, profile))
+    if (queryProfile == QueryProfile.DEVICE) merged.putAll(VendorConstants.device(identity, profile, cdid))
     resolvedQuery(values).forEach { (key, value) -> merged[key] = value }
     return merged
 }
@@ -50,13 +51,16 @@ class FullSuiteSigner internal constructor(
     private val crypto: Signer,
     private val identity: DeviceIdentity,
     private val profile: DeviceProfile = DeviceProfile.DEFAULT,
+    /** 注册时用的 cdid：query 与注册 body 必须同值。 */
+    private val cdid: String = "",
 ) : RequestSigner {
 
     constructor(
         identity: DeviceIdentity,
         profile: DeviceProfile = DeviceProfile.DEFAULT,
         cookies: Map<String, String> = emptyMap(),
-    ) : this(Signer(identity = identity, profile = profile, cookies = cookies), identity, profile)
+        cdid: String = "",
+    ) : this(Signer(identity = identity, profile = profile, cookies = cookies), identity, profile, cdid)
 
     override val kind = SignerKind.FULL
 
@@ -81,7 +85,7 @@ class FullSuiteSigner internal constructor(
             "端点 ${endpoint.id} 是 GET，不接受 body"
         }
         val sent = raw?.let { if (endpoint.gzipBody) gzipBytes(it) else it }
-        val request = crypto.sign(endpoint.url(values), endpoint.mergedQuery(values, identity, profile), sent)
+        val request = crypto.sign(endpoint.url(values), endpoint.mergedQuery(values, identity, profile, cdid), sent)
         // 端点自带头先铺底，签名器算出来的头覆盖同名项：端点可以把头写错，但不能改签名
         val headers = linkedMapOf<String, String>().apply {
             putAll(endpoint.headers)

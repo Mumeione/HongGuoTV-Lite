@@ -35,6 +35,8 @@ data class DeviceSnapshot(
     val registeredAt: Long = 0,
     /** 最近一次"风控后换新"的时间（0 = 从未换过）。 */
     val renewedAt: Long = 0,
+    /** 注册时用的 cdid：之后每个请求的 query 都要带同一个值（官方就是同一个）。 */
+    val cdid: String = "",
 )
 
 /**
@@ -171,11 +173,14 @@ class DeviceSession(
     private suspend fun registerOnce(nextProfileIndex: Int, renewed: Boolean): DeviceSnapshot {
         val profile = DeviceProfile.of(nextProfileIndex)
         val now = clock()
+        // 一次注册生成一个 cdid，注册 body 与之后所有 query 共用它
+        val cdid = UUID.randomUUID().toString()
         val body = DeviceRegister.payload(
             profile = profile,
             now = now,
             randomId = { UUID.randomUUID().toString() },
             random = random,
+            cdid = cdid,
         )
         val request = SignedRequest(
             method = HttpMethod.POST,
@@ -195,6 +200,7 @@ class DeviceSession(
             cookies = registered.cookies,
             registeredAt = if (renewed) current?.registeredAt ?: now else now,
             renewedAt = if (renewed) now else current?.renewedAt ?: 0L,
+            cdid = cdid,
         )
         persist(snapshot)
         diagnostics.event(
@@ -235,6 +241,7 @@ class DeviceSession(
         put("install_id", snapshot.identity.installId)
         put("registered_at", snapshot.registeredAt)
         put("renewed_at", snapshot.renewedAt)
+        put("cdid", snapshot.cdid)
         put(
             "cookies",
             JSONObject().apply { snapshot.cookies.forEach { (name, value) -> put(name, value) } },
@@ -286,6 +293,7 @@ class DeviceSession(
                 cookies = cookies,
                 registeredAt = json.optLong("registered_at", 0L),
                 renewedAt = json.optLong("renewed_at", 0L),
+                cdid = json.optString("cdid", ""),
             )
         }.getOrNull()
     }

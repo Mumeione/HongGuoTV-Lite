@@ -68,4 +68,17 @@ class SignerDeviceTest {
 
         assertNotEquals("档案版本不同，签名必须不同", current, other)
     }
+
+    /** query 里的 cdid 必须用注册时那一个，不能是另一个随机值。 */
+    @Test
+    fun queryCarriesTheRegistrationCdid() {
+        val signed = FullSuiteSigner(
+            DeviceIdentity("7123456789012345678", "8123456789012345678"),
+            DeviceProfile.DEFAULT,
+            emptyMap(),
+            "cdid-from-registration",
+        ).sign(Endpoints["detail"], mapOf("seriesId" to "7"))
+
+        assertTrue("query 要带注册的 cdid：${signed.url}", signed.url.contains("cdid=cdid-from-registration"))
+    }
 }
