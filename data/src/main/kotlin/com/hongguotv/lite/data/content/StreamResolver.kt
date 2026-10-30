@@ -412,8 +412,19 @@ internal class StreamResolver(
         }
     }
 
+    /**
+     * 这个 vid 属于哪部剧（详情顺序表里查）。配套画像用它凑 `series_id`。
+     *
+     * 返回 null 是正常分支：从"继续看"直接进播放、没经过详情时，顺序表里没有这条记录，
+     * 这一次就不发播放画像（发一个猜出来的 series_id 比不发更糟）。
+     */
+    fun seriesOf(vid: String): String? = synchronized(orders) { seriesContaining(vid) }
+
+    private fun seriesContaining(vid: String): String? =
+        orders.entries.firstOrNull { vid in it.value }?.key
+
     private fun batchFor(vid: String): List<String> = synchronized(orders) {
-        val order = orders.values.firstOrNull { vid in it } ?: return listOf(vid)
+        val order = seriesContaining(vid)?.let(orders::get) ?: return listOf(vid)
         val at = order.indexOf(vid)
         order.subList(at, minOf(at + BATCH_SIZE, order.size)).toList()
     }

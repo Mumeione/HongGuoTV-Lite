@@ -54,7 +54,7 @@ class LiteActivity : Activity(), Navigator {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         immersive()
-        graph = AppGraph(this, this)
+        graph = AppGraph(this, this, isForeground = { foreground })
         // 低内存杀进程后的状态恢复：必须在 view() 搭首屏之前，
         // 恢复的 tab / 光标记忆才能成为首屏的初始值
         graph.catalog.restoreState(savedInstanceState?.getBundle(STATE_CATALOG))

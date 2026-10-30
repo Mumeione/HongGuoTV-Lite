@@ -26,6 +26,7 @@ import com.hongguotv.lite.data.diagnostics.stageTimedSuspend
 import com.hongguotv.lite.data.http.HttpTransport
 import com.hongguotv.lite.data.internal.evictOldestUntil
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -58,6 +59,10 @@ class ContentRepository(
     private val diagnostics: DiagnosticsPort = SilentDiagnostics,
     /** 时间源。取流缓存的过期判断要走它，单测才能把"5 分钟后"拨快。 */
     private val clock: () -> Long = System::currentTimeMillis,
+    /** 配套画像的宿主作用域。null = 不跑（单测与探针默认），生产由 AppGraph 传主线程作用域。 */
+    private val scope: CoroutineScope? = null,
+    /** 前台判定：后台不新开播放画像（沿用宿主那条铁律）。 */
+    private val isForeground: () -> Boolean = { true },
 ) : ContentPort {
 
     /**
@@ -89,6 +94,23 @@ class ContentRepository(
         diagnostics = diagnostics,
         clock = clock,
     )
+
+    /** 配套画像：发出去就丢。没有作用域（单测/探针）时整块不启用。 */
+    private val portraits = scope?.let {
+        CompanionTraffic(
+            http = http,
+            // 走统一的签名入口：五段探针里 SIGN 只有一个打点位置
+            sign = { endpoint, values, body ->
+                diagnostics.stageTimed(DiagnosticsPort.Stage.SIGN, endpoint.id) {
+                    signers.sign(endpoint, values, body)
+                }
+            },
+            scope = it,
+            diagnostics = diagnostics,
+            isForeground = isForeground,
+            clock = clock,
+        )
+    }
 
     init {
         // 启动时已有注册结果就先用上：首个请求不必等一次 ensure 的挂起
@@ -378,9 +400,26 @@ class ContentRepository(
 
     // ---------- 取流 ----------
 
+    /**
+     * 启动画像：由组装层在启动时调一次。
+     *
+     * suspend 是因为它必须先 [DeviceIdentitySource.ensure] 把身份装进签名器——
+     * 构造时的快照可能为空（全新安装），那时 [signers] 只有无签名通道，
+     * 五个 full 端点全会静默失败。
+     */
+    suspend fun startPortraits() {
+        if (portraits == null) return
+        apply(devices.ensure())
+        portraits.onStartup()
+    }
+
     /** 取流的状态与编排都在 [StreamResolver]；这里只负责"先确保有身份，再交给它"。 */
-    override suspend fun stream(vid: String, maxHeight: Int): StreamInfo =
-        withDevice { streams.stream(vid, maxHeight) }
+    override suspend fun stream(vid: String, maxHeight: Int): StreamInfo = withDevice {
+        streams.stream(vid, maxHeight).also {
+            // 播放会话画像：只在真的取到流之后发（失败的那次不算"在看剧"）
+            portraits?.onPlayback(streams.seriesOf(vid))
+        }
+    }
 
 
     private companion object {

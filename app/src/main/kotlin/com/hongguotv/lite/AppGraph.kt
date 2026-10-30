@@ -47,6 +47,8 @@ import java.io.File
 internal class AppGraph(
     private val context: Context,
     navigator: Navigator,
+    /** 宿主的前台标志：配套画像在后台不新开请求（沿用"后台不跑"那条铁律）。 */
+    private val isForeground: () -> Boolean = { true },
 ) {
 
     /** 诊断端口：五段探针与关键事件进 logcat（`adb logcat -s HongGuoTV`）。 */
@@ -119,17 +121,25 @@ internal class AppGraph(
      */
     private val devices = DeviceSession(SharedPreferencesStore(context, "device-session-v1"), transport, diagnostics)
 
-    private val content: ContentPort = ContentRepository(
+    private val contentRepository = ContentRepository(
         http = transport,
         devices = devices,
         // 选清晰度时先避开本机解不了的编码：只支持 AVC 的老盒子不能再被分到 HEVC 码流
         decoders = AndroidDecoderCapabilities(),
         diagnostics = diagnostics,
+        // 配套画像跟着进程走（没有定时器）；签名是 CPU 活，挂到 Default 上，别占起播那一帧
+        scope = CoroutineScope(scope.coroutineContext + Dispatchers.Default),
+        isForeground = isForeground,
     )
+    private val content: ContentPort = contentRepository
 
     init {
         // 注册是后台动作：失败不炸启动，内容端点要用时会由 withDevice 再 ensure 一次
-        scope.launch { runCatching { devices.ensure() } }
+        scope.launch {
+            runCatching { devices.ensure() }
+            // 启动画像自己会 ensure 一次再签名（全新安装时构造期没有身份）
+            runCatching { contentRepository.startPortraits() }
+        }
         // 启动静默检查更新（UpdateManager 内部 24h 节流；失败静默，不炸启动）
         scope.launch { runCatching { updates.autoCheck() } }
     }

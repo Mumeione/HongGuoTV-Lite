@@ -22,10 +22,14 @@ class EndpointsTest {
             setOf(
                 "deviceRegister", "suggest", "seasonLine", "detail", "siteSearch", "videoModel",
                 "videoMultiPlayer", "videoMultiPreload",
+                "companionSettings", "companionAbtest", "companionCue", "companionPlan", "companionHistory",
             ),
             Endpoints.all.keys,
         )
-        assertEquals(setOf("content", "stream", "reading", "api5", "site", "log"), Endpoints.hosts.keys)
+        assertEquals(
+            setOf("content", "stream", "reading", "api5", "is", "abtest", "site", "log"),
+            Endpoints.hosts.keys,
+        )
     }
 
     @Test
@@ -194,6 +198,34 @@ class EndpointsTest {
             Endpoints.load(tableOf(UNKNOWN_FALLBACK))
         }
         assertTrue(error.message.orEmpty().contains("fallback"))
+    }
+
+    /** 配套画像：五个端点全部走完整套件 + 设备常量，settings 额外带 x-neptune。 */
+    @Test
+    fun companionEndpointsAreSignedDeviceRequests() {
+        val expectedBases = mapOf(
+            "companionSettings" to "https://is.snssdk.com/service/settings/v3/",
+            "companionAbtest" to "https://abtest3-misc.zijieapi.com/common",
+            "companionCue" to "https://api5-normal.fqnovel.com/reading/bookapi/search/cue/v",
+            "companionPlan" to "https://api5-normal.fqnovel.com/reading/bookapi/plan/v:version/",
+            "companionHistory" to "https://api5-normal.fqnovel.com/reading/bookapi/read_history/list/v",
+        )
+        expectedBases.forEach { (id, base) ->
+            val endpoint = Endpoints[id]
+            assertEquals("$id 用完整套件", SignerKind.FULL, endpoint.signer)
+            assertEquals("$id 并入公共设备常量", QueryProfile.DEVICE, endpoint.queryProfile)
+            assertEquals("$id 要打抓包里的那个地址", base, endpoint.base)
+        }
+        assertEquals(
+            setOf("x-neptune"),
+            Endpoints["companionSettings"].headers.keys,
+        )
+        assertEquals(HttpMethod.POST, Endpoints["companionSettings"].method)
+        assertTrue("settings 的 body 由调用方给（单个 0x00）", Endpoints["companionSettings"].binary)
+        listOf("companionAbtest", "companionCue", "companionPlan", "companionHistory").forEach { id ->
+            assertEquals("$id 是 GET", HttpMethod.GET, Endpoints[id].method)
+            assertTrue("$id 的请求头不该有额外项", Endpoints[id].headers.isEmpty())
+        }
     }
 
     private fun tableOf(endpoint: String): String =

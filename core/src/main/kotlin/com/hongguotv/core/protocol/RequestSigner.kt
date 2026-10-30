@@ -82,10 +82,11 @@ class FullSuiteSigner internal constructor(
         }
         val sent = raw?.let { if (endpoint.gzipBody) gzipBytes(it) else it }
         val request = crypto.sign(endpoint.url(values), endpoint.mergedQuery(values, identity, profile), sent)
-        val headers = if (endpoint.gzipBody) {
-            request.headers + ("Content-Encoding" to "gzip")
-        } else {
-            request.headers
+        // 端点自带头先铺底，签名器算出来的头覆盖同名项：端点可以把头写错，但不能改签名
+        val headers = linkedMapOf<String, String>().apply {
+            putAll(endpoint.headers)
+            putAll(request.headers)
+            if (endpoint.gzipBody) put("Content-Encoding", "gzip")
         }
         return SignedRequest(endpoint.method, request.url, headers, request.body)
     }

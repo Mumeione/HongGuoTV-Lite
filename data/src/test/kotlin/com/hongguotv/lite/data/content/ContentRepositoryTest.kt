@@ -13,11 +13,14 @@ import com.hongguotv.core.protocol.Endpoints
 import com.hongguotv.core.protocol.HttpMethod
 import com.hongguotv.core.protocol.SignedRequest
 import com.hongguotv.lite.data.http.HttpTransport
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -889,6 +892,87 @@ class ContentRepositoryTest {
         assertEquals("https://cdn.example/100-720.mp4", info.url)
         assertEquals("主备各一次", 2, transport!!.urls.size)
         assertTrue("第二次必须走备源：${transport!!.urls}", transport!!.urls[1].startsWith("https://api5-normal.fqnovel.com/"))
+    }
+
+    /**
+     * 启动画像必须在**注册之后**签名：全新安装时构造期的快照为空，
+     * 那时 signers 里只有无签名通道，五个 full 端点会全部静默失败。
+     */
+    @Test
+    fun startPortraitsRegistersBeforeSigning() = runTest {
+        var current: DeviceSnapshot? = null
+        val devices = object : DeviceIdentitySource {
+            override fun snapshot(): DeviceSnapshot? = current
+            override suspend fun ensure(): DeviceSnapshot =
+                DeviceSnapshot(identity, DeviceProfile.DEFAULT).also { current = it }
+            override suspend fun renew(reason: String): DeviceSnapshot? = null
+        }
+        val transport = FakeTransport { "{}" }
+        val repo = ContentRepository(
+            http = transport,
+            devices = devices,
+            decoders = DecoderCapabilities { true },
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+
+        repo.startPortraits()
+
+        val settings = transport.requests.single { it.url.contains("/service/settings/v3/") }
+        assertTrue("必须带注册下发的身份：${settings.url}", settings.url.contains("device_id=${identity.deviceId}"))
+    }
+
+    /** 取流成功后要发一条播放画像（plan 带当前剧）；失败的那次不算。 */
+    @Test
+    fun successfulStreamTriggersThePlaybackPortrait() = runTest {
+        val transport = FakeTransport { request ->
+            when {
+                request.url.contains("/novel/player/video_detail/") -> videoDetailResponse()
+                request.url.contains("/multi_video_model/") -> multiDirect(requestVids(request))
+                request.url.contains("/reading/bookapi/plan/") -> """{"code":0,"data":[]}"""
+                request.url.contains("/reading/bookapi/search/cue/") -> """{"code":0,"data":{}}"""
+                else -> throw IOException("未预期的请求：${request.url}")
+            }
+        }
+        val repo = ContentRepository(
+            http = transport,
+            devices = FixedDeviceIdentity(DeviceSnapshot(identity, DeviceProfile.DEFAULT)),
+            decoders = DecoderCapabilities { true },
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+
+        repo.detail("7")
+        repo.stream("100", 720)
+
+        val plan = transport.urls.singleOrNull { it.contains("/reading/bookapi/plan/") }
+        assertNotNull("取流成功后要发一条 plan 画像", plan)
+        assertTrue("plan 要带当前剧：$plan", plan!!.contains("book_id=7"))
+    }
+
+    /** 取流失败不算一次"在看剧"：不触发播放画像。 */
+    @Test
+    fun failedStreamDoesNotTriggerThePlaybackPortrait() = runTest {
+        val transport = FakeTransport { request ->
+            when {
+                request.url.contains("/novel/player/video_detail/") -> videoDetailResponse()
+                request.url.contains("/reading/bookapi/plan/") -> """{"code":0,"data":[]}"""
+                request.url.contains("/reading/bookapi/search/cue/") -> """{"code":0,"data":{}}"""
+                else -> """{"BaseResp":{"StatusCode":0},"code":0,"data":{}}"""
+            }
+        }
+        val repo = ContentRepository(
+            http = transport,
+            devices = FixedDeviceIdentity(DeviceSnapshot(identity, DeviceProfile.DEFAULT)),
+            decoders = DecoderCapabilities { true },
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+
+        repo.detail("7")
+        runCatching { repo.stream("100", 720) }
+
+        assertTrue(
+            "取流失败不该发播放画像：${transport.urls}",
+            transport.urls.none { it.contains("/reading/bookapi/plan/") },
+        )
     }
 
     /** 当前请求的那一集不进缓存：重进播放必须重新取，缓存只服务"同批带回的其它集"。 */

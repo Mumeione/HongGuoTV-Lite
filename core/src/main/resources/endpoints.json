@@ -1,11 +1,13 @@
 {
-  "version": 4,
-  "note": "上游协议形状的唯一事实来源。改端点、改参数、改静态 body、改变签名策略，都只改这个文件（dynamic body 例外：它由 core/protocol/MultiVideoRequest.kt 生成，端点这里只声明 binary + gzip）。Kotlin 侧由 protocol/Endpoints.kt 读取。query 用数组而不是对象：签名覆盖 query 的字节顺序，顺序是协议的一部分，不能被 JSON 对象的重排吞掉。模板里的 $name 全部是占位符（path/query/body 通用），body 中不要出现字面量 $；path 占位符的值要求调用方已按 urlEncode 编码，query 占位符由 PlainSigner 统一编码、调用方传原文。fallbackHost 只在主 host 连不通时启用（path/query 不变，签名按换后的 URL 重算）；gzip 的压缩/stub 顺序见 PROTOCOL.md。",
+  "version": 5,
+  "note": "上游协议形状的唯一事实来源。改端点、改参数、改静态 body、改变签名策略，都只改这个文件（dynamic body 例外：它由 core/protocol/MultiVideoRequest.kt 生成，端点这里只声明 binary + gzip）。Kotlin 侧由 protocol/Endpoints.kt 读取。query 用数组而不是对象：签名覆盖 query 的字节顺序，顺序是协议的一部分，不能被 JSON 对象的重排吞掉。模板里的 $name 全部是占位符（path/query/body 通用），body 中不要出现字面量 $；path 占位符的值要求调用方已按 urlEncode 编码，query 占位符由 PlainSigner 统一编码、调用方传原文。fallbackHost 只在主 host 连不通时启用（path/query 不变，签名按换后的 URL 重算）；gzip 的压缩/stub 顺序、headers 与 fallbackHost 的口径见 PROTOCOL.md。",
   "hosts": {
     "content": "https://api5-normal-sinfonlinea.fqnovel.com",
     "stream": "https://api5-normal-sinfonlineb.fqnovel.com",
     "reading": "https://reading.snssdk.com",
     "api5": "https://api5-normal.fqnovel.com",
+    "is": "https://is.snssdk.com",
+    "abtest": "https://abtest3-misc.zijieapi.com",
     "site": "https://hongguoduanju.com",
     "log": "https://log5-applog-lf.fqnovel.com"
   },
@@ -142,6 +144,109 @@
       "gzip": true,
       "query": [],
       "note": "起播预取（dr_scene:preload，通常 1 个 vid）。与 player 同形状；我们靠批量响应里已含的后续 vid 命中缓存，不为此另发请求，此表项留作探针与回退用。"
+    },
+    "companionSettings": {
+      "host": "is",
+      "path": "/service/settings/v3/",
+      "method": "POST",
+      "signer": "full",
+      "queryProfile": "device",
+      "binary": true,
+      "query": [
+        ["app", "1"],
+        ["ctx_infos", "eyJlIjoiZW4rUFFoOXVNRUZ2T3RFaGFkWVMydz09IiwidiI6OTMyOTkyMn0="],
+        ["settings_time", "$settingsTime"],
+        ["account_region", "cn-sc"]
+      ],
+      "headers": {"x-neptune": "-8|50:51:59:30:40:47:49:39"},
+      "note": "配套画像：settings。body 是**单个 0x00 字节且不 gzip**（x-ss-stub = md5(0x00)），另有 x-neptune 头；ctx_infos 是抓包里的固定值，形状对齐即可。"
+    },
+    "companionAbtest": {
+      "host": "abtest",
+      "path": "/common",
+      "method": "GET",
+      "signer": "full",
+      "queryProfile": "device",
+      "query": [
+        ["ecomterm_sdk_version", "44800"],
+        ["account_region", "cn-sc"]
+      ],
+      "note": "配套画像：abtest。业务参数只有一个 ecomterm_sdk_version。"
+    },
+    "companionCue": {
+      "host": "api5",
+      "path": "/reading/bookapi/search/cue/v",
+      "method": "GET",
+      "signer": "full",
+      "queryProfile": "device",
+      "query": [
+        ["user_is_login", "0"],
+        ["cold_start_session", "0"],
+        ["bookstore_tab", "16"],
+        ["app_launch_time", "$appLaunchTime"],
+        ["last_consume_item_duration", "0"],
+        ["last_book_id", "$lastBookId"],
+        ["search_source", "1"],
+        ["last_search_page_interval", "0"],
+        ["last_book_consume_time", "0"],
+        ["limit", "0"],
+        ["tab_name", "feed"],
+        ["last_consume_interval", "0"],
+        ["cue_type", "0"],
+        ["gender", "2"]
+      ],
+      "note": "配套画像：搜索默认词。搜索主链路仍是官网免签名接口，这里只作为画像流量。last_book_id 用 0 表示「这次启动还没消费过内容」，是官方新会话的形状。"
+    },
+    "companionPlan": {
+      "host": "api5",
+      "path": "/reading/bookapi/plan/v:version/",
+      "method": "GET",
+      "signer": "full",
+      "queryProfile": "device",
+      "query": [
+        ["scene", "10"],
+        ["from", "single_col_same_ip_series"],
+        ["book_id", "$seriesId"],
+        ["new_search_middle_page", "false"],
+        ["bookstore_tab_type", "0"],
+        ["query_history_removed", "false"],
+        ["user_is_login", "0"],
+        ["bookstore_tab", "0"],
+        ["search_middle_page_version", "0"],
+        ["pad_column_detail", "0"],
+        ["hot_word_exchange", "false"],
+        ["filter_ids", "$seriesId"],
+        ["limit", "0"],
+        ["offset", "0"],
+        ["total_chapter_num", "0"],
+        ["current_chapter_num", "0"],
+        ["last_consume_interval", "0"],
+        ["last_search_page_interval", "0"],
+        ["last_book_consume_time", "0"],
+        ["post_id", "0"],
+        ["is_horizontal_screen", "false"],
+        ["reader_single_col_from_ip_strategy", "false"],
+        ["effective_inspire_time", "0"],
+        ["gender", "2"]
+      ],
+      "note": "配套画像：与 seasonLine 同接口、参数更全。只在播放会话里带当前 seriesId 发一次，不进季线主链路。"
+    },
+    "companionHistory": {
+      "host": "api5",
+      "path": "/reading/bookapi/read_history/list/v",
+      "method": "GET",
+      "signer": "full",
+      "queryProfile": "device",
+      "query": [
+        ["book_type", "0"],
+        ["offset", "0"],
+        ["limit", "0"],
+        ["query_soft_deleted", "false"],
+        ["is_first_load", "false"],
+        ["last_min_read_timestamp_ms", "0"],
+        ["full_field", "false"]
+      ],
+      "note": "配套画像：观看历史（未登录会回空列表，但请求本身是画像）。"
     }
   }
 }

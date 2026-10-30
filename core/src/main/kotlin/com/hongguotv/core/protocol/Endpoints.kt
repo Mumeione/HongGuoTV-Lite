@@ -76,6 +76,8 @@ data class Endpoint(
     val fallbackBase: String? = null,
     /** POST body 发送前 gzip；与 `x-ss-stub` 的关系见 PROTOCOL.md「端点表」。 */
     val gzipBody: Boolean = false,
+    /** 端点自带的额外请求头（如 settings 的 `x-neptune`），合并规则见 PROTOCOL.md「端点表」。 */
+    val headers: Map<String, String> = emptyMap(),
 ) {
     /** 最终请求地址：base 的占位符填好（无占位符时等于 base）。query 不在这里拼。 */
     fun url(values: Map<String, String>): String = fill(base, values)
@@ -109,6 +111,10 @@ data class EndpointTable(
 object Endpoints {
 
     private const val RESOURCE = "/endpoints.json"
+
+    /** 这些头由签名器/传输层决定，端点自己写会破坏请求（签名、压缩、Cookie、UA）。 */
+    private val FORBIDDEN_HEADERS =
+        setOf("content-type", "content-length", "content-encoding", "cookie", "user-agent", "host")
 
     private val table: EndpointTable by lazy { load(resourceText()) }
 
@@ -167,17 +173,30 @@ object Endpoints {
             pair.getString(0) to pair.getString(1)
         }
 
+        // 端点自带头：合并顺序与禁用名单见 PROTOCOL.md「端点表」
+        val headers = o.optJSONObject("headers")?.let { json ->
+            buildMap { json.keys().forEach { key -> put(key, json.optString(key)) } }
+        }.orEmpty()
+        val signerKind = SignerKind.of(o.getString("signer"))
+        require(headers.isEmpty() || signerKind == SignerKind.FULL) {
+            "端点 $id 的 headers 只对 full 签名生效（none 通道不会发它们）"
+        }
+        headers.keys.forEach { key ->
+            require(key.lowercase() !in FORBIDDEN_HEADERS) { "端点 $id 不能自带 $key：它会破坏请求语义" }
+        }
+
         return Endpoint(
             id = id,
             base = host + path,
             method = method,
-            signer = SignerKind.of(o.getString("signer")),
+            signer = signerKind,
             queryProfile = QueryProfile.of(o.getString("queryProfile")),
             query = query,
             bodyTemplate = body,
             binary = binary,
             fallbackBase = fallbackBase,
             gzipBody = gzipBody,
+            headers = headers,
         )
     }
 
