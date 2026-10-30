@@ -69,8 +69,8 @@ class FixedDeviceIdentity(private val value: DeviceSnapshot) : DeviceIdentitySou
  *
  * 1. 启动时 [ensure]：本地没有注册结果就发一次匿名 `device_register`，成功后
  *    id / 档案 / Cookie 一起落盘；以后每次启动都读这一份，**不再注册**；
- * 2. 只有被风控（200 空体 / 风控码）时才 [renew]：换下一份平板档案 + 一对新身份，
- *    并且有 [RENEW_COOLDOWN_MS] 的冷却，连续失败不会变成"注册风暴"；
+ * 2. 只有平台明确要求换设备（`needsNewDevice`）时才 [renew]：换下一份平板档案 + 一对新身份，
+ *    并且有 [RENEW_COOLDOWN_MS] 的冷却；空体与限流码都不换——一集一换只会把设备数刷起来；
  * 3. 注册请求本身不带账号、不带签名头，模拟的是匿名游客。
  */
 class DeviceSession(

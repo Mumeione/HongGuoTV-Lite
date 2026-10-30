@@ -15,8 +15,7 @@ import com.hongguotv.core.port.DecoderCapabilities
 import com.hongguotv.core.port.DiagnosticsPort
 import com.hongguotv.core.port.SilentDiagnostics
 import com.hongguotv.core.port.UpstreamError
-import com.hongguotv.core.port.VideoCodec
-import com.hongguotv.core.port.isRiskControl
+import com.hongguotv.core.port.needsNewDevice
 import com.hongguotv.core.protocol.Fields
 import com.hongguotv.core.protocol.FullSuiteSigner
 import com.hongguotv.core.protocol.PlainSigner
@@ -109,20 +108,20 @@ class ContentRepository(
     }
 
     /**
-     * 带设备注册的请求：先确保有身份，再执行；遇到风控特征（200 空体 / 风控码）
-     * 换一台设备重试一次。
+     * 带设备注册的请求：先确保有身份，再执行。
      *
-     * **只重试一次**，而且换新本身有冷却（见 `DeviceSession.renew`）：风控是"这台设备被拦"，
-     * 不是"这个请求参数错了"，无限重试只会把设备数刷起来。
+     * **只有平台明确要求换设备（263175 / 263176）才 renew 并重试一次**。空体与限流码都不换：
+     * 前者是流量画像问题，一集一换只会把设备数刷起来；后者等几秒就好（退避在
+     * [StreamResolver] 里）。换新本身还有冷却（见 `DeviceSession.renew`）。
      */
     private suspend fun <T> withDevice(action: suspend () -> T): T {
         apply(devices.ensure())
         return try {
             action()
         } catch (error: UpstreamError) {
-            if (!error.isRiskControl) throw error
-            val renewed = devices.renew(error.javaClass.simpleName) ?: throw error
-            diagnostics.event("device.retry", mapOf("reason" to error.javaClass.simpleName))
+            if (!error.needsNewDevice) throw error
+            val code = (error as UpstreamError.RiskControl).code
+            val renewed = devices.renew("risk-$code") ?: throw error
             apply(renewed)
             action()
         }
@@ -221,8 +220,7 @@ class ContentRepository(
         val raw = http.text(signed)
         val detail = diagnostics.stageTimed(DiagnosticsPort.Stage.PARSE, "detail") {
             val envelope = runCatching { JSONObject(raw) }.getOrElse { throw UpstreamError.Shape("body") }
-            val code = envelope.optInt(Fields.Envelope.CODE, envelope.optInt(Fields.Envelope.CODE_CAP, 0))
-            if (code != 0) throw UpstreamError.RiskControl(code)
+            Envelopes.failure(envelope)?.let { throw it }
             val vd = envelope.optJSONObject(Fields.Envelope.DATA)?.optJSONObject(Fields.Detail.VIDEO_DATA)
                 ?: throw UpstreamError.Shape("data.video_data")
             val vids = (vd.optJSONArray(Fields.Detail.VIDEO_LIST)?.objects() ?: emptyList())

@@ -13,6 +13,7 @@ import com.hongguotv.core.model.Settings
 import com.hongguotv.core.model.StreamInfo
 import com.hongguotv.core.model.Suggestion
 import com.hongguotv.core.model.UpdateState
+import com.hongguotv.core.protocol.UpstreamCodes
 
 /**
  * 端口 = 接缝。三个 feature 只认识这些接口，实现由 app 注入。
@@ -99,9 +100,10 @@ interface SettingsPort {
 /**
  * 设备身份的**手动**出口。
  *
- * 自动换新在 [ContentPort] 的实现里：被风控时换一台设备重试一次，但受 12 小时冷却约束
- * （见 `DeviceSession.renew`）。冷却期内那是**静默失败**的——用户能做的只剩"等"或者
- * 清数据重装，后者不可接受。所以再开一个强制入口：只有用户明确按下「重新注册」时才走。
+ * 自动换新在 [ContentPort] 的实现里，但只在平台明确要求时（[needsNewDevice]：263175 / 263176）
+ * 才换，且受 12 小时冷却约束（见 `DeviceSession.renew`）。冷却期内那是**静默失败**的——
+ * 用户能做的只剩"等"或者清数据重装，后者不可接受。所以再开一个强制入口：
+ * 只有用户明确按下「重新注册」时才走。
  */
 interface DevicePort {
     /**
@@ -246,7 +248,7 @@ sealed class UpstreamError(message: String, cause: Throwable? = null) : Exceptio
     class EmptyBody : UpstreamError("empty body")
     /** 结构变化：带上出错的字段路径，一眼看出上游改了哪个字段。 */
     class Shape(val path: String) : UpstreamError("shape $path")
-    class RiskControl(val code: Int) : UpstreamError("risk control $code")
+    class RiskControl(val code: Int, val detail: String = "") : UpstreamError("risk control $code")
     class Decrypt(val step: String) : UpstreamError("decrypt $step")
     /** 设备注册失败（被拒或响应没有下发身份）：内容接口按设备放行，没有身份就取不到数据。 */
     class Device(val step: String) : UpstreamError("device $step")
@@ -260,8 +262,16 @@ sealed class LocalError(message: String, cause: Throwable? = null) : Exception(m
 /**
  * 是否属于"这台设备被拦"（风控）。
  *
- * 判据**只有这一份**：换设备重试（[ContentPort] 实现）、检查更新的失败分档都读它。
- * 两处各写一遍必然漂移——上游加一个风控码，只改一处的那个分支会把风控说成"网络问题"。
+ * 判据**只有这一份**：检查更新的失败分档读它。它回答"要不要给用户看风控文案"，
+ * **不等同于"该换设备"**——换设备的判据是 [needsNewDevice]。
  */
 val UpstreamError.isRiskControl: Boolean
     get() = this is UpstreamError.EmptyBody || this is UpstreamError.RiskControl
+
+/**
+ * 平台是否明确要求换设备（码表见 [UpstreamCodes.RENEW_CODES]）。
+ *
+ * 空体、限流码都不换：空体是流量画像问题，一集一换只会把设备数刷起来；限流等几秒就好。
+ */
+val UpstreamError.needsNewDevice: Boolean
+    get() = this is UpstreamError.RiskControl && code in UpstreamCodes.RENEW_CODES

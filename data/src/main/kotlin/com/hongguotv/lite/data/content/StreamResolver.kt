@@ -14,10 +14,12 @@ import com.hongguotv.core.protocol.HttpMethod
 import com.hongguotv.core.protocol.MediaCrypto
 import com.hongguotv.core.protocol.MultiVideoRequest
 import com.hongguotv.core.protocol.SignedRequest
+import com.hongguotv.core.usecase.StreamRetry
 import com.hongguotv.lite.data.diagnostics.stageTimed
 import com.hongguotv.lite.data.diagnostics.stageTimedSuspend
 import com.hongguotv.lite.data.http.HttpTransport
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 /**
@@ -104,8 +106,12 @@ internal class StreamResolver(
         }
     }
 
-    private fun isEndpointTrouble(error: UpstreamError): Boolean =
-        error is UpstreamError.Shape || error is UpstreamError.HttpStatus || error is UpstreamError.Network
+    /** 端点级问题才回退；429 是限流（退避后仍失败也不该换端点）。 */
+    private fun isEndpointTrouble(error: UpstreamError): Boolean = when (error) {
+        is UpstreamError.Shape, is UpstreamError.Network -> true
+        is UpstreamError.HttpStatus -> !StreamRetry.isRateLimited(error.code)
+        else -> false
+    }
 
     /**
      * 批量端点：当前 vid + 顺序表里的后续两集一次取回（凑不出就只发自己）。
@@ -114,15 +120,11 @@ internal class StreamResolver(
     private suspend fun multi(vid: String, maxHeight: Int): StreamInfo {
         val batch = batchFor(vid)
         val scene = MultiVideoRequest.SCENE_PLAYER
-        val raw = fetch(MultiVideoRequest.endpointId(scene), emptyMap(), MultiVideoRequest.body(batch, scene))
-        val envelope = runCatching { JSONObject(raw) }.getOrElse { throw UpstreamError.Shape("body") }
-        // 两层状态：BaseResp.StatusCode 是业务码，外层 code 是网关码。任一非 0 都按风控处理，
-        // 绝不能让空 data 掉进"这部剧没剧集"。
-        val status = envelope.optJSONObject(Fields.Envelope.BASE_RESP)
-            ?.optInt(Fields.Envelope.STATUS_CODE, 0) ?: 0
-        if (status != 0) throw UpstreamError.RiskControl(status)
-        val code = envelope.optInt(Fields.Envelope.CODE_CAP, envelope.optInt(Fields.Envelope.CODE, 0))
-        if (code != 0) throw UpstreamError.RiskControl(code)
+        val envelope = fetchEnvelope(
+            MultiVideoRequest.endpointId(scene),
+            emptyMap(),
+            MultiVideoRequest.body(batch, scene),
+        )
         val data = envelope.optJSONObject(Fields.Envelope.DATA) ?: throw UpstreamError.Shape("data")
         val entry = diagnostics.stageTimed(DiagnosticsPort.Stage.PARSE, "stream.multi") {
             Parsers.multiEntry(data, vid)
@@ -134,20 +136,77 @@ internal class StreamResolver(
     }
 
     /** 主 host 连不通时换备源重签一次；HTTP 错不换（换 host 解决不了端点语义问题）。 */
-    private suspend fun fetch(
+    private suspend fun fetchEnvelope(
         endpointId: String,
         values: Map<String, String>,
         body: ByteArray?,
-    ): String {
+    ): JSONObject {
         val endpoint = Endpoints[endpointId]
+        // 主备共用一份退避预算：换 host 不等于重新获得 10 秒
+        val budget = RetryBudget()
         return try {
-            http.text(sign(endpoint, values, body))
+            sendWithRetry(sign(endpoint, values, body), endpointId, budget)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (network: UpstreamError.Network) {
             val alternate = endpoint.onFallbackHost() ?: throw network
             diagnostics.event("stream.host_fallback", mapOf("endpoint" to endpointId))
-            http.text(sign(alternate, values, body))
+            sendWithRetry(sign(alternate, values, body), endpointId, budget)
+        }
+    }
+
+    /**
+     * 发一次并处理信封里的失败码：限流时**原样重发同一份已签名请求**。
+     *
+     * 签名与时间戳都不重算——重算出来的 URL 与客户端声称的时间会对不上，
+     * 在上游看来反而更像异常客户端；这也是"退避总窗只有 10 秒"的原因。
+     */
+    private suspend fun sendWithRetry(
+        request: SignedRequest,
+        endpointId: String,
+        budget: RetryBudget,
+    ): JSONObject {
+        while (true) {
+            val raw = try {
+                http.text(request)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (status: UpstreamError.HttpStatus) {
+                val wait = StreamRetry.httpDelayMs(status.code, budget.attempts) ?: throw status
+                if (!pause(wait, budget, endpointId, status.code)) throw status
+                continue
+            }
+            val envelope = runCatching { JSONObject(raw) }.getOrElse { throw UpstreamError.Shape("body") }
+            val failure = Envelopes.failure(envelope) ?: return envelope
+            val wait = StreamRetry.delayMs(failure, budget.attempts) ?: throw failure
+            if (!pause(wait, budget, endpointId, failure.code)) throw failure
+        }
+    }
+
+    /** 记一条诊断、扣预算、睡。预算不够返回 false，由调用方抛出**原来的**失败。 */
+    private suspend fun pause(wait: Long, budget: RetryBudget, endpointId: String, code: Int): Boolean {
+        if (!budget.spend(wait, StreamRetry.WINDOW_MS)) return false
+        diagnostics.event(
+            "stream.retry_wait",
+            mapOf("endpoint" to endpointId, "ms" to wait, "code" to code, "attempt" to budget.attempts),
+        )
+        delay(wait)
+        return true
+    }
+
+    /** 原地重试的预算：只累加"计划等待"，跨主备 host 共享。 */
+    private class RetryBudget {
+        var spent = 0L
+            private set
+        var attempts = 0
+            private set
+
+        /** 记下一次等待；超出总窗返回 false（调用方据此上抛原失败）。 */
+        fun spend(wait: Long, windowMs: Long): Boolean {
+            if (spent + wait > windowMs) return false
+            spent += wait
+            attempts++
+            return true
         }
     }
 
@@ -186,14 +245,15 @@ internal class StreamResolver(
         }
     }
 
-    /** 旧的单 vid 端点：批量端点粘住后的回退路径。 */
+    /**
+     * 旧的单 vid 端点：批量端点粘住后的回退路径，**保持 1.0.3 的行为**（单次请求、不重试、不换 host）。
+     * 批量端点刚失败时再打一串重发请求，只会把限流弄得更糟。
+     */
     private suspend fun legacy(vid: String, maxHeight: Int): StreamInfo {
-        val signed = sign(Endpoints["videoModel"], mapOf("vid" to vid), null)
-        val raw = http.text(signed)
+        val raw = http.text(sign(Endpoints["videoModel"], mapOf("vid" to vid), null))
         val entry = diagnostics.stageTimed(DiagnosticsPort.Stage.PARSE, "stream.model") {
             val envelope = runCatching { JSONObject(raw) }.getOrElse { throw UpstreamError.Shape("body") }
-            val code = envelope.optInt(Fields.Envelope.CODE_CAP, envelope.optInt(Fields.Envelope.CODE, 0))
-            if (code != 0) throw UpstreamError.RiskControl(code)
+            Envelopes.failure(envelope)?.let { throw it }
             envelope.optJSONObject(Fields.Envelope.DATA) ?: throw UpstreamError.Shape("data")
         }
         return parseEntry(entry, maxHeight, diagnostics)

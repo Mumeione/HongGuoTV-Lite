@@ -739,15 +739,114 @@ class ContentRepositoryTest {
         assertEquals("两次失败后不再试批量", 2, multiCalls)
     }
 
-    /** 风控失败不换端点：那是这台设备被拦，多打一次旧端点只会加重画像。 */
+    /** 设备码只换设备、不换端点：换新失败（冷却中）时原样上抛，不额外打旧端点。 */
     @Test
-    fun batchRiskControlDoesNotFallBackToTheLegacyEndpoint() = runTest {
-        val repo = repository { """{"BaseResp":{"StatusCode":263175},"code":0,"data":{}}""" }
+    fun deviceRejectedCodeDoesNotFallBackToTheLegacyEndpoint() = runTest {
+        val renewals = mutableListOf<String>()
+        val devices = object : DeviceIdentitySource {
+            override fun snapshot(): DeviceSnapshot = DeviceSnapshot(identity, DeviceProfile.DEFAULT)
+            override suspend fun ensure(): DeviceSnapshot = snapshot()
+            override suspend fun renew(reason: String): DeviceSnapshot? {
+                renewals += reason
+                return null
+            }
+        }
+        val transport = FakeTransport { """{"BaseResp":{"StatusCode":263175},"code":0,"data":{}}""" }
+        val repo = ContentRepository(transport, devices, DecoderCapabilities { true })
 
         val error = assertFailsWith<UpstreamError.RiskControl> { repo.stream("123", 1080) }
 
         assertEquals(263175, error.code)
-        assertEquals("风控只该发一次请求", 1, transport!!.urls.size)
+        assertEquals("必须先尝试换设备", listOf("risk-263175"), renewals)
+        assertEquals("不换端点：只有一次批量请求", 1, transport.urls.size)
+    }
+
+    /** 限流码：退避后**原样重发同一签名 URL**（时间戳与签名都不重算）。 */
+    @Test
+    fun rateLimitedStreamResendsTheSameSignedRequest() = runTest {
+        var calls = 0
+        val repo = repository { request ->
+            if (request.url.contains("/multi_video_model/")) {
+                calls++
+                if (calls == 1) return@repository """{"code":101143,"message":"频繁"}"""
+            }
+            multiDirect(requestVids(request))
+        }
+
+        val info = repo.stream("100", 720)
+
+        assertEquals("https://cdn.example/100-720.mp4", info.url)
+        assertEquals("失败一次、重发一次", 2, transport!!.urls.size)
+        assertEquals("必须复用同一份签名", transport!!.urls[0], transport!!.urls[1])
+    }
+
+    /** FAST_REJECT 的禁言窗口比总窗还长：别原地等，直接失败让上层提示"稍后再试"。 */
+    @Test
+    fun longBanWindowFailsWithoutRetrying() = runTest {
+        val repo = repository {
+            """{"code":100,"message":"{\"minBanTime\":20,\"maxBanTime\":40}"}"""
+        }
+
+        val error = assertFailsWith<UpstreamError.RiskControl> { repo.stream("123", 720) }
+
+        assertEquals(100, error.code)
+        assertEquals("等得比总窗久就不重试", 1, transport!!.urls.size)
+    }
+
+    /** 禁言窗口在总窗内：按窗口等一次再重发。 */
+    @Test
+    fun shortBanWindowRetriesOnce() = runTest {
+        var calls = 0
+        val repo = repository { request ->
+            if (request.url.contains("/multi_video_model/")) {
+                calls++
+                if (calls == 1) {
+                    return@repository """{"code":100,"message":"{\"minBanTime\":2,\"maxBanTime\":2}"}"""
+                }
+            }
+            multiDirect(requestVids(request))
+        }
+
+        val info = repo.stream("100", 720)
+
+        assertEquals("https://cdn.example/100-720.mp4", info.url)
+        assertEquals(2, transport!!.urls.size)
+    }
+
+    /** 总窗 10s 的停止条件：一直限流时最多重发 5 次（300+600+1200+2400+4800），再失败就上抛。 */
+    @Test
+    fun retryBudgetStopsAfterTheTenSecondWindow() = runTest {
+        val repo = repository { """{"code":101143}""" }
+
+        val error = assertFailsWith<UpstreamError.RiskControl> { repo.stream("123", 720) }
+
+        assertEquals(101143, error.code)
+        assertEquals("首发 + 5 次退避重发", 6, transport!!.urls.size)
+    }
+
+    /** 禁言窗口在 `BaseResp.StatusMessage` 这一层（真实响应就是这样），不能只读信封根。 */
+    @Test
+    fun banWindowIsReadFromTheBaseRespMessage() = runTest {
+        val repo = repository {
+            """{"BaseResp":{"StatusCode":100,"StatusMessage":"{\"minBanTime\":20,\"maxBanTime\":40}"},"code":0,"data":{}}"""
+        }
+
+        val error = assertFailsWith<UpstreamError.RiskControl> { repo.stream("123", 720) }
+
+        assertEquals(100, error.code)
+        assertEquals("窗口超过总窗：不重试", 1, transport!!.urls.size)
+    }
+
+    /** HTTP 429 是限流：退避重试，但用完预算也不回退旧端点。 */
+    @Test
+    fun http429IsRetriedButNeverFallsBack() = runTest {
+        val repo = repository { throw UpstreamError.HttpStatus(429) }
+
+        val error = assertFailsWith<UpstreamError.HttpStatus> { repo.stream("123", 720) }
+
+        assertEquals(429, error.code)
+        assertEquals("首发 + 5 次退避", 6, transport!!.urls.size)
+        assertFalse("限流不回退旧端点", transport!!.urls.any { it.contains("/novel/player/video_model/") })
     }
 
     /** 只有 DASH 分片时明确报 `dynamic_video_list`，不混进"video_list 结构变了"。 */
@@ -829,21 +928,19 @@ class ContentRepositoryTest {
     }
 
     /**
-     * 风控特征（200 空体）→ 换一台设备重试一次。
+     * 平台明确要求换设备（263175）→ 换一台重试一次。
      *
-     * 这是"一台设备只注册一次，封了才换"的落地点：不换的话，被拉黑的设备会一直空体，
-     * 换得太勤又会把设备数刷起来——所以只重试一次，冷却在 DeviceSession 里。
+     * 这是"一台设备只注册一次，平台让换才换"的落地点：换新有 12 小时冷却，
+     * 所以只重试一次，冷却在 DeviceSession 里。
      */
     @Test
-    fun riskControlRenewsTheDeviceAndRetriesOnce() = runTest {
+    fun deviceRejectedCodeRenewsTheDeviceAndRetriesOnce() = runTest {
         var detailCalls = 0
         val renewals = mutableListOf<String>()
         val transport = FakeTransport { request ->
-            if (request.url.contains("/novel/player/video_detail/")) {
-                detailCalls++
-                if (detailCalls == 1) throw UpstreamError.EmptyBody()
-            }
-            route(request, search = "", detail = videoDetailResponse())
+            if (request.url.contains("/novel/player/video_detail/")) detailCalls++
+            if (detailCalls == 1) """{"code":263175,"data":{}}"""
+            else route(request, search = "", detail = videoDetailResponse())
         }
         var current = DeviceSnapshot(identity, DeviceProfile.DEFAULT)
         val devices = object : DeviceIdentitySource {
@@ -865,11 +962,34 @@ class ContentRepositoryTest {
 
         assertEquals("重试后要正常返回", 3, detail.episodes.size)
         assertEquals("只重试一次", 2, detailCalls)
-        assertEquals(listOf("EmptyBody"), renewals)
+        assertEquals(listOf("risk-263175"), renewals)
         assertTrue(
             "重试必须用新身份签名：${transport.urls.last()}",
             transport.urls.last().contains("device_id=7111111111111111111"),
         )
+    }
+
+    /** 空体不再换设备：它是流量画像问题，一集一换只会把设备数刷起来。 */
+    @Test
+    fun emptyBodyDoesNotRenewTheDevice() = runTest {
+        var renewals = 0
+        val devices = object : DeviceIdentitySource {
+            override fun snapshot(): DeviceSnapshot = DeviceSnapshot(identity, DeviceProfile.DEFAULT)
+            override suspend fun ensure(): DeviceSnapshot = snapshot()
+            override suspend fun renew(reason: String): DeviceSnapshot? {
+                renewals++
+                return null
+            }
+        }
+        val repo = ContentRepository(
+            FakeTransport { throw UpstreamError.EmptyBody() },
+            devices,
+            DecoderCapabilities { true },
+        )
+
+        assertFailsWith<UpstreamError.EmptyBody> { repo.detail("7") }
+
+        assertEquals("空体不换设备", 0, renewals)
     }
 
     @Test

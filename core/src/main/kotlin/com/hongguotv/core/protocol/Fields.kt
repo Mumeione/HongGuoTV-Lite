@@ -19,9 +19,10 @@ object Fields {
         const val MESSAGE_CAP = "Message"
         const val DATA = "data"
 
-        /** 批量取流的业务状态另有一层：`BaseResp.StatusCode`（263175/263176 = 该换设备）。 */
+        /** 批量取流的业务状态另有一层：`BaseResp.StatusCode`（码表见 UpstreamCodes）。 */
         const val BASE_RESP = "BaseResp"
         const val STATUS_CODE = "StatusCode"
+        const val STATUS_MESSAGE = "StatusMessage"
     }
 
     /** 卡片：搜索结果、相关作品 cell、联想里都复用这套字段（部分缺失属正常）。 */
