@@ -131,6 +131,12 @@ class ContentRepositoryTest {
         .put("video_info", JSONObject().put("data", JSONObject().put("video_list", videoList)))
         .toString()
 
+    /** gzip 请求体 → JSON：握手与视频包 body 都是签名器压缩后发出的。 */
+    private fun bodyJson(request: SignedRequest): JSONObject {
+        val plain = java.util.zip.GZIPInputStream(request.body!!.inputStream()).readBytes()
+        return JSONObject(String(plain, Charsets.UTF_8))
+    }
+
     /**
      * 旧端点响应 → 批量响应：把同一个 `video_model` 放进 vid 桶。
      * 批量桶内结构与旧端点同构，这是重构的立足点，测试也按这条事实搭。
@@ -949,6 +955,92 @@ class ContentRepositoryTest {
             "history 六种 book_type 都要发",
             6,
             portraits.count { it.contains("/reading/bookapi/read_history/list/v") },
+        )
+    }
+
+    /**
+     * 取流握手组：一次真实 player/v1 前后必须依次出现
+     * enter_undertake → video_model(844) → detailPreload(845) → player/v1 →
+     * videoPack(885) → comment(886) → multiPreload(891)。
+     * 前置两发由握手的挂起等待保证在 player 之前完成。
+     */
+    @Test
+    fun playbackHandshakeWrapsTheMultiPlayerInOfficialOrder() = runTest {
+        val transport = FakeTransport { request ->
+            when {
+                request.url.contains("/novel/player/video_detail/") -> videoDetailResponse()
+                request.url.contains("/novel/player/video_model/v1/") -> "{}"
+                request.url.contains("/novel/player/multi_video_detail/preload/v1") -> "{}"
+                request.url.contains("/novel/player/multi_video_model/player/v1") -> multiDirect(requestVids(request))
+                request.url.contains("/reading/distribution/video_pack_fields/") -> "{}"
+                request.url.contains("/novel/commentapi/comment/list/") -> "{}"
+                request.url.contains("/novel/player/multi_video_model/preload/v1") -> "{}"
+                else -> throw IOException("未预期的请求：${request.url}")
+            }
+        }
+        val repo = ContentRepository(
+            http = transport,
+            devices = FixedDeviceIdentity(DeviceSnapshot(identity, DeviceProfile.DEFAULT)),
+            decoders = DecoderCapabilities { true },
+            diagnostics = SilentDiagnostics,
+            clock = { 1_000_000L },
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+
+        repo.detail("7")
+        repo.onPlaybackPageEntered("7", "100", 0, 3)
+        repo.stream("100", 720)
+
+        val order = transport.requests.map { request ->
+            when {
+                request.url.contains("/reading/bookapi/client_report/v") -> "enter"
+                request.url.contains("/novel/player/video_model/v1/") -> "video-model"
+                request.url.contains("/novel/player/multi_video_detail/preload/v1") -> "detail-preload"
+                request.url.contains("/novel/player/multi_video_model/player/v1") -> "player"
+                request.url.contains("/reading/distribution/video_pack_fields/") -> "video-pack"
+                request.url.contains("/novel/commentapi/comment/list/") -> "comment"
+                request.url.contains("/novel/player/multi_video_model/preload/v1") -> "multi-preload"
+                else -> "other"
+            }
+        }.filter { it != "other" }
+        assertEquals(
+            listOf("enter", "video-model", "detail-preload", "player", "video-pack", "comment", "multi-preload"),
+            order,
+        )
+
+        val handshake = transport.requests.first { it.url.contains("/novel/player/video_model/v1/") }
+        val model = bodyJson(handshake)
+        assertEquals("video_model 844 用当前剧集 id", "7", model.getString("video_id"))
+        assertEquals(1001, model.getInt("content_type"))
+
+        val detailPreload = bodyJson(transport.requests.first { it.url.contains("/multi_video_detail/preload") })
+        assertEquals("7", detailPreload.getString("series_id"))
+
+        val pack = transport.requests.first { it.url.contains("/reading/distribution/video_pack_fields/") }
+        assertEquals(HttpMethod.POST, pack.method)
+        assertTrue("video_pack body 由调用方拼", pack.body != null)
+        assertFalse("record 885 是明文 body", pack.headers.containsKey("Content-Encoding"))
+        val packJson = JSONObject(String(pack.body!!, Charsets.UTF_8))
+        assertEquals("video_playback", packJson.getString("pack_channel"))
+        assertEquals(
+            "当前剧 id 进 book_ids_map 1001",
+            7L,
+            packJson.getJSONObject("book_ids_map").getJSONArray("1001").getLong(0),
+        )
+        assertEquals(
+            "当前 vid 进 item_ids_map 1004",
+            100L,
+            packJson.getJSONObject("item_ids_map").getJSONArray("1004").getLong(0),
+        )
+
+        val comment = transport.requests.first { it.url.contains("/novel/commentapi/comment/list/") }
+        assertEquals("4", comment.headers["comment-source"])
+        assertEquals("26", comment.headers["server-channel"])
+        assertEquals("7", bodyJson(comment).getJSONObject("business_param").getString("book_id"))
+        assertEquals(
+            "评论 path 用当前剧 id",
+            "https://reading.snssdk.com/novel/commentapi/comment/list/7/v1",
+            comment.url.substringBefore('?'),
         )
     }
 

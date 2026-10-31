@@ -91,6 +91,11 @@ class CompanionTrafficTest {
         url.contains("/reading/bookapi/read_progress/upload/v") -> "progress-upload"
         url.contains("/reading/bookapi/client_report/v") -> "report"
         url.contains("/reading/bookapi/plan/v?") -> "plan-search"
+        url.contains("/novel/player/video_model/v1/") -> "video-model-handshake"
+        url.contains("/novel/player/multi_video_detail/preload/v1") -> "detail-preload"
+        url.contains("/reading/distribution/video_pack_fields/") -> "video-pack"
+        url.contains("/novel/commentapi/comment/list/") -> "comment"
+        url.contains("/novel/player/multi_video_model/preload/v1") -> "multi-preload"
         else -> "unknown"
     }
 
@@ -499,6 +504,119 @@ class CompanionTrafficTest {
             .first { it.first == "video_play_new" }
             .second
         assertNotEquals("回前台重新播放换新播放会话 uuid", firstUuid, replay.getString("ug_session_uuid"))
+    }
+
+    // ---------- 取流握手组 ----------
+
+    @Test
+    fun `stream handshake sends pre and post groups in official order`() = runTest {
+        val transport = FakeTransport()
+        val traffic = traffic(
+            transport,
+            clock = { 1_000_000L + testScheduler.currentTime },
+            scope = this,
+        )
+
+        traffic.onPlaybackPageEntered(SERIES, VID, 0, 1)
+        traffic.onStreamHandshakeBefore(VID)
+        traffic.onStreamHandshakeAfter(VID)
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                "report", "video-model-handshake", "detail-preload",
+                "video-pack", "comment", "multi-preload",
+            ),
+            transport.requests.map { kind(it.url) },
+        )
+
+        val model = jsonBody(transport.requests.first { kind(it.url) == "video-model-handshake" })
+        assertEquals("844 的 video_id 是当前剧集 id", SERIES, model.getString("video_id"))
+        assertEquals(1001, model.getInt("content_type"))
+
+        val detail = jsonBody(transport.requests.first { kind(it.url) == "detail-preload" })
+        assertEquals("845 的 series_id", SERIES, detail.getString("series_id"))
+
+        val pack = transport.requests.first { kind(it.url) == "video-pack" }
+        assertNull("885 是明文 body", pack.headers["Content-Encoding"])
+        val packJson = JSONObject(String(pack.body!!, Charsets.UTF_8))
+        assertEquals("video_playback", packJson.getString("pack_channel"))
+        assertEquals(
+            SERIES.toLong(),
+            packJson.getJSONObject("book_ids_map").getJSONArray("1001").getLong(0),
+        )
+        assertEquals(
+            VID.toLong(),
+            packJson.getJSONObject("item_ids_map").getJSONArray("1004").getLong(0),
+        )
+
+        val comment = jsonBody(transport.requests.first { kind(it.url) == "comment" })
+        assertEquals(SERIES, comment.getJSONObject("business_param").getString("book_id"))
+        assertEquals(SERIES, comment.getString("group_id"))
+
+        val preload = jsonBody(transport.requests.first { kind(it.url) == "multi-preload" })
+        assertEquals("preload", preload.getString("dr_scene"))
+        assertEquals(VID, preload.getJSONObject("mixed_video_id_map").getJSONArray("1004").getString(0))
+    }
+
+    @Test
+    fun `switching episodes re-sends the handshake for the new vid`() = runTest {
+        val transport = FakeTransport()
+        val traffic = traffic(
+            transport,
+            clock = { 1_000_000L + testScheduler.currentTime },
+            scope = this,
+        )
+
+        traffic.onPlaybackPageEntered(SERIES, VID, 0, 1)
+        traffic.onStreamHandshakeBefore(VID)
+        traffic.onStreamHandshakeAfter(VID)
+        advanceUntilIdle()
+        val first = transport.requests.size
+
+        traffic.onPlaybackPageEntered(SERIES, VID_2, 1, 1)
+        traffic.onStreamHandshakeBefore(VID_2)
+        traffic.onStreamHandshakeAfter(VID_2)
+        advanceUntilIdle()
+
+        val second = transport.requests.drop(first)
+        assertEquals(
+            listOf(
+                "report", "video-model-handshake", "detail-preload",
+                "video-pack", "comment", "multi-preload",
+            ),
+            second.map { kind(it.url) },
+        )
+        val packJson = JSONObject(
+            String(second.first { kind(it.url) == "video-pack" }.body!!, Charsets.UTF_8),
+        )
+        assertEquals(
+            VID_2.toLong(),
+            packJson.getJSONObject("item_ids_map").getJSONArray("1004").getLong(0),
+        )
+    }
+
+    @Test
+    fun `stopping playback drops the post handshake`() = runTest {
+        val transport = FakeTransport()
+        val traffic = traffic(
+            transport,
+            clock = { 1_000_000L + testScheduler.currentTime },
+            scope = this,
+        )
+
+        traffic.onPlaybackPageEntered(SERIES, VID, 0, 1)
+        traffic.onStreamHandshakeBefore(VID)
+        traffic.onPlaybackStopped()
+        traffic.onStreamHandshakeAfter(VID)
+        advanceUntilIdle()
+
+        assertTrue(
+            "停播后不再发后置握手：${transport.requests.map { it.url }}",
+            transport.requests.none {
+                kind(it.url) in setOf("video-pack", "comment", "multi-preload")
+            },
+        )
     }
 
     /** 集时长缺失：episode_duration=0，不抛异常、不停更。 */

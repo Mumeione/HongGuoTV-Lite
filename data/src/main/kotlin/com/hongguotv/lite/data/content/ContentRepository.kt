@@ -93,6 +93,9 @@ class ContentRepository(
         userAgent = { applied?.profile?.userAgent },
         diagnostics = diagnostics,
         clock = clock,
+        // 握手组只围绕真实 player/v1：画像侧按当前播放目标判断，预取/探针不会触发
+        beforePlayer = { vid -> portraits?.onStreamHandshakeBefore(vid) },
+        afterPlayer = { vid -> portraits?.onStreamHandshakeAfter(vid) },
     )
 
     /** 配套画像：发出去就丢。没有作用域（单测/探针）时整块不启用。 */

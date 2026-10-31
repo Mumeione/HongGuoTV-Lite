@@ -4,6 +4,7 @@ import com.hongguotv.core.port.DiagnosticsPort
 import com.hongguotv.core.port.SilentDiagnostics
 import com.hongguotv.core.protocol.Endpoint
 import com.hongguotv.core.protocol.Endpoints
+import com.hongguotv.core.protocol.MultiVideoRequest
 import com.hongguotv.core.protocol.SignedRequest
 import com.hongguotv.lite.data.http.HttpTransport
 import kotlinx.coroutines.CancellationException
@@ -23,14 +24,15 @@ import java.util.UUID
  * 我们过去"注册完直接取流"，在风控眼里就是爬虫。这里只补形状，不改任何业务结果。
  *
  * **画像口径（2026-10-30 所有者定）**：只搜剧 + 看剧，不登录、不收藏、无 feed 互动——
- * 配套池 8 端点（6 个会话/搜索端点 + 2 个播放期写端点），bookmall 与
+ * 配套池 13 端点（8 个会话/搜索/播放上报 + 5 个取流握手），bookmall 与
  * content_extra_infos（"不喜欢"卡片）被明确剔除。
  *
- * **播放页不发 cue/plan，只发观剧行为**（2026-10-31 请求级证据）：plan/v:version
+ * **播放页不发 cue/plan，只发观剧行为与取流握手**（2026-10-31 请求级证据）：plan/v:version
  * (`from=single_col_same_ip_series`) 是 feed/书城"同 IP 系列卡"的行为，我们没有 feed，
  * 跟着发等于伪造界面上不存在的动作；cue 只在搜索页打开时出现。播放期走独立的一组
- * "观剧行为"上报（进播放页 / 起播 / 播放中时长 / 起播标记对），挂在播放状态机的真实
- * 事件上——一台设备拉了流却零观看上报，正是 2026-10-31 被上游静默收回取流的表现。
+ * "观剧行为"上报（进播放页 / 起播 / 播放中时长 / 起播标记对），并在真实 player/v1
+ * 前后补官方握手组（video_model/detailPreload → player → videoPack/comment/preload）——
+ * 一台设备拉了流却零观看上报/零握手，正是 2026-10-31 被上游静默收回取流的表现。
  *
  * 硬约束：
  * - **发了就丢**：读完响应体即弃，失败静默（只在 [DiagnosticsPort] 留一条事件）；
@@ -107,6 +109,9 @@ internal class CompanionTraffic(
 
         /** 三个滚动点已经发完：换集不再重启节奏（30 秒之后的官方节奏没有样本）。 */
         var rolledThrough = false
+
+        /** 本会话握手组已经围绕哪个 vid 发过：重试/换清晰度不重复前置握手。 */
+        var handshakeVid: String? = null
     }
 
     private var sessionActive = false
@@ -280,6 +285,125 @@ internal class CompanionTraffic(
 
     private fun playbackActive(session: PlaybackSession): Boolean =
         synchronized(lock) { playback === session && session.active }
+
+    // ---------- 取流握手组 ----------
+
+    /**
+     * player/v1 出发前的握手两发：`video_model/v1`（官方 844 形状）+ `multi_video_detail/preload/v1`
+     * （845 形状）。挂起直到前置两发**走完队列**，player 才出去——官方时序里它们在 player 前
+     * 1.3s，我们以"先于 player"为准，不人为压 1.3 秒（否则起播白等）。
+     *
+     * 只对当前播放目标生效：预取下一集、探针/单测直接调 stream 时 [playback] 的 vid 不匹配，
+     * 整组跳过。同一会话同一 vid 只发一次前置（重试/换清晰度不重复）。
+     *
+     * 局部不变量：[handshakeVid] 在入队前置位、批被拦停（排队期间退后台）不回滚——
+     * 回前台后的重试不再补发前置握手。握手是取流的风控佐证而非前提，为补发引入
+     * 「批中止回调/回滚」复杂度不值；后续 vid 或下一次播放会话仍有自己的握手组。
+     */
+    suspend fun onStreamHandshakeBefore(vid: String) {
+        val session = synchronized(lock) {
+            val current = playback
+            if (current == null || !current.active || current.target.vid != vid) return
+            if (current.handshakeVid == vid) return
+            current.handshakeVid = vid
+            current
+        }
+        val target = synchronized(lock) { session.target }
+        fire(
+            kind = "playback-handshake-before",
+            items = listOf(
+                Planned("videoModelHandshake", mapOf("seriesId" to target.seriesId)),
+                Planned("multiVideoDetailPreload", mapOf("seriesId" to target.seriesId)),
+            ),
+            mayProceed = { playbackActive(session) && isForeground() },
+        )?.join()
+    }
+
+    /**
+     * player/v1 返回后的握手三发：`video_pack_fields/video_playback`（885，POST 明文 body）→
+     * `comment/list/<bookId>`（886，只发不解析）→ `multi_video_model/preload`（891，当前 vid）。
+     * 三条进同一条串行队列，player 不在队列里但由调用方保证"返回后才叫"。
+     */
+    fun onStreamHandshakeAfter(vid: String) {
+        val session = synchronized(lock) {
+            val current = playback
+            if (current == null || !current.active || current.target.vid != vid) return
+            if (current.handshakeVid != vid) return
+            current
+        }
+        val target = synchronized(lock) { session.target }
+        fire(
+            kind = "playback-handshake-after",
+            items = listOf(
+                Planned("videoPackPlayback", body = videoPackBody(target)),
+                Planned("commentList", mapOf("bookId" to target.seriesId), commentBody(target)),
+                Planned("videoMultiPreload", body = MultiVideoRequest.body(listOf(target.vid), MultiVideoRequest.SCENE_PRELOAD)),
+            ),
+            mayProceed = { playbackActive(session) && isForeground() },
+        )
+    }
+
+    /**
+     * video_pack_fields/video_playback 的 body（record 885，462 字节逐字恢复的形状）：
+     * book_ids_map 1001 = 当前剧 id，item_ids_map 1004 = 当前 vid；
+     * item_to_book_id_map 只有当前这一对（官方样本里是批次内多集，我们当前只确知这一集）。
+     */
+    private fun videoPackBody(target: PlaybackTarget): ByteArray = JSONObject().apply {
+        put("pack_channel", "video_playback")
+        put("book_ids_map", JSONObject().put("1001", JSONArray().put(numeric(target.seriesId))))
+        put("book_req_fields_map", JSONObject().put("1001", JSONArray().put("first_query_danmaku_list_time")))
+        put("item_ids_map", JSONObject().put("1004", JSONArray().put(numeric(target.vid))))
+        put(
+            "item_req_fields_map",
+            JSONObject().put(
+                "1004",
+                JSONArray().put("first_query_danmaku_list_time").put("vote_interaction_list"),
+            ),
+        )
+        put("source", 1)
+        put(
+            "biz_param",
+            JSONObject().put(
+                "interact_param",
+                JSONObject()
+                    .put("item_to_book_id_map", JSONObject().put(target.vid, numeric(target.seriesId)))
+                    .put("source", 1),
+            ),
+        )
+    }.toString().toByteArray(Charsets.UTF_8)
+
+    /** comment/list 的 body（record 886 键集逐字）：book_id/group_id 是当前剧 id，只发不解析。 */
+    private fun commentBody(target: PlaybackTarget): ByteArray = JSONObject().apply {
+        put(
+            "business_param",
+            JSONObject().apply {
+                put("book_id", target.seriesId)
+                put("comment_sort_debug", false)
+                put("end_offset_time", 0)
+                put("hit_interaction_data_migration_ab", false)
+                put("is_last_episode", false)
+                put("item_count", 0)
+                put("max_item_count", 0)
+                put("need_count", true)
+                put("need_danmaku_occlusion_face_data", false)
+                put("outflow_comment_count", 0)
+                put("para_index", 0)
+                put("playlet_consume_duration_ms", 0)
+                put("playlet_item_consume_duration_ms", 0)
+                put("read_item_count", 0)
+                put("req_type", 0)
+                put("start_offset_time", 0)
+                put("playlet_item_duration", 0)
+            },
+        )
+        put("comment_source", 4)
+        put("comment_type", 4)
+        put("count", 20)
+        put("group_id", target.seriesId)
+        put("group_type", 1)
+        put("server_channel", 26)
+        put("sort", 1)
+    }.toString().toByteArray(Charsets.UTF_8)
 
     /**
      * 起播后 3 秒的起播标记对。官方样本里 position/duration 都是 0——它标记"开始看了"，
@@ -683,8 +807,8 @@ internal class CompanionTraffic(
      * [mayProceed] 在每条发送前复查：会话批要求会话还开着（退后台即停）、
      * 搜索批要求还在前台；不满足就丢弃剩余项并留一条诊断。
      */
-    private fun fire(kind: String, items: List<Planned>, mayProceed: () -> Boolean) {
-        if (items.isEmpty()) return
+    private fun fire(kind: String, items: List<Planned>, mayProceed: () -> Boolean): Job? {
+        if (items.isEmpty()) return null
         diagnostics.event("portrait.batch", mapOf("kind" to kind, "count" to items.size))
         synchronized(lock) {
             val previous = pending
@@ -715,6 +839,7 @@ internal class CompanionTraffic(
             }
             pending = job
             job.start()
+            return job
         }
     }
 

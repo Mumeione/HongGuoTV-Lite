@@ -121,6 +121,17 @@
       "body": "{\"video_id\":\"$vid\",\"biz_param\":{\"detail_page_version\":0,\"device_level\":3,\"disable_digg_stat\":false,\"need_all_video_definition\":true,\"need_mp4_align\":false,\"use_os_player\":false,\"use_server_dns\":false,\"video_platform\":1024}}",
       "note": "播放地址第一候选（2026-10-14 起的当前路由）。body 只认 video_id 单值：给 mixed_video_id_map / vid / 数组一律 100001 或 400。设备身份被拉黑时回 200 空体——这正是旧实现「所有影片都放不了」的真正原因，不是端点下线。"
     },
+    "videoModelHandshake": {
+      "host": "reading",
+      "path": "/novel/player/video_model/v1/",
+      "method": "POST",
+      "signer": "full",
+      "queryProfile": "device",
+      "gzip": true,
+      "query": [],
+      "body": "{\"biz_param\":{\"detail_page_version\":0,\"device_level\":3,\"disable_digg_stat\":false,\"disable_video_relate_book\":false,\"from_video_id\":\"\",\"need_all_video_definition\":true,\"need_mp4_align\":false,\"source\":1,\"use_os_player\":false,\"use_server_dns\":true,\"use_server_dns_scene\":\"cold_start_stage\",\"video_platform\":3},\"content_type\":1001,\"video_id\":\"$seriesId\"}",
+      "note": "取流握手组的第一发（2026-10-31 官方 record 844，player 882 前 1.34s）：同一路径的旧端点，body 是官方 844 形状（source=1 / content_type=1001 / video_platform=3）。record 844 的 video_id 是当前剧集（book）id，与 885 的 book_ids_map 1001、886 的 comment book_id 同值，不是分集 vid；host 在 844 元数据里是 reading.snssdk.com（不是旧表项的 stream host），按样本对齐。"
+    },
     "videoMultiPlayer": {
       "host": "reading",
       "fallbackHost": "api5",
@@ -143,7 +154,41 @@
       "binary": true,
       "gzip": true,
       "query": [],
-      "note": "起播预取（dr_scene:preload，通常 1 个 vid）。与 player 同形状；我们靠批量响应里已含的后续 vid 命中缓存，不为此另发请求，此表项留作探针与回退用。"
+      "note": "起播预取（dr_scene:preload）。与 player 同形状；2026-10-31 晚起作为取流握手组的后置第三发（record 891，player 后 420ms），每次真实起播后照发当前 vid。批量响应里已含的后续 vid 仍直接命中缓存，不为预取另发业务请求。"
+    },
+    "multiVideoDetailPreload": {
+      "host": "reading",
+      "path": "/novel/player/multi_video_detail/preload/v1",
+      "method": "POST",
+      "signer": "full",
+      "queryProfile": "device",
+      "gzip": true,
+      "query": [],
+      "body": "{\"biz_param\":{\"detail_page_version\":0,\"disable_digg_stat\":false,\"disable_video_relate_book\":false,\"image_shrink_datas_str\":\"W3siaW1hZ2VfdHlwZSI6MywiaW1hZ2Vfd2lkdGgiOjcxOSwic2hyaW5rX3R5cGUiOjN9LHsiaW1h\\nZ2VfdHlwZSI6NCwiaW1hZ2Vfd2lkdGgiOjYzLCJzaHJpbmtfdHlwZSI6NH1d\\n\",\"need_all_video_definition\":false,\"need_mp4_align\":false,\"screen_width_px\":\"719\",\"source\":7,\"use_os_player\":false,\"use_server_dns\":false},\"dr_scene\":\"preload\",\"series_id\":\"$seriesId\"}",
+      "note": "取流握手组第二发（record 845，player 前 1.33s）：批量详情预取。biz_param 的 image_shrink_datas_str 是样本固定 base64（解出来是两张图的 shrink 规则），screen_width_px/source=7 照样本固定；series_id 官方样本逗号分隔多个相关剧，我们只有当前剧 id，按真实值发单个。"
+    },
+    "videoPackPlayback": {
+      "host": "api5",
+      "path": "/reading/distribution/video_pack_fields/video_playback/v1/",
+      "method": "POST",
+      "signer": "full",
+      "queryProfile": "device",
+      "binary": true,
+      "gzip": false,
+      "query": [],
+      "note": "取流握手组的玩家侧补充（record 885，player 后 110ms）：**POST + 明文 JSON body**（462 字节，已从 Reqable capture 按内容长度逐字恢复；规格早期记成 GET 是误记）。body 的 book_ids_map 1001 用当前剧 id、item_ids_map 1004 用当前 vid；官方此请求的 x-ss-stub 为空，我们沿用统一签名器会多带一个 stub（只多一个校验头，不改 body）。"
+    },
+    "commentList": {
+      "host": "reading",
+      "path": "/novel/commentapi/comment/list/$bookId/v1",
+      "method": "POST",
+      "signer": "full",
+      "queryProfile": "device",
+      "binary": true,
+      "gzip": true,
+      "query": [],
+      "headers": {"comment-source": "4", "server-channel": "26"},
+      "note": "取流握手组第三发（record 886，player 后 110ms）：评论列表。只发不解析，响应丢弃；path 与 body 的 book_id/group_id 都是当前剧集 id（record 886 实证），event 里的评论内容与本应用无关。"
     },
     "companionSettings": {
       "host": "is",

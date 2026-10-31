@@ -42,6 +42,12 @@ internal class StreamResolver(
     private val userAgent: () -> String? = { null },
     private val diagnostics: DiagnosticsPort = SilentDiagnostics,
     private val clock: () -> Long = System::currentTimeMillis,
+    /**
+     * 真实 player/v1 请求前后的握手组（画像侧）。[beforePlayer] 是挂起函数：它返回时
+     * 前置握手已经发完，player 才出发，顺序由同一条队列保证；[afterPlayer] 只入队不阻塞解析。
+     */
+    private val beforePlayer: suspend (String) -> Unit = {},
+    private val afterPlayer: (String) -> Unit = {},
 ) {
 
     private data class StreamKey(val vid: String, val maxHeight: Int)
@@ -120,11 +126,15 @@ internal class StreamResolver(
     private suspend fun multi(vid: String, maxHeight: Int): StreamInfo {
         val batch = batchFor(vid)
         val scene = MultiVideoRequest.SCENE_PLAYER
+        // 官方取流是一个握手组（2026-10-31 record 844/845 → 882 → 885/886/891）：
+        // 前置两发先发完再让 player 出去；后置三发在 player 返回后立刻入队。
+        beforePlayer(vid)
         val envelope = fetchEnvelope(
             MultiVideoRequest.endpointId(scene),
             emptyMap(),
             MultiVideoRequest.body(batch, scene),
         )
+        afterPlayer(vid)
         val data = envelope.optJSONObject(Fields.Envelope.DATA) ?: throw UpstreamError.Shape("data")
         val entry = diagnostics.stageTimed(DiagnosticsPort.Stage.PARSE, "stream.multi") {
             Parsers.multiEntry(data, vid)

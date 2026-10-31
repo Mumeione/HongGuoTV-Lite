@@ -21,7 +21,8 @@ class EndpointsTest {
         assertEquals(
             setOf(
                 "deviceRegister", "suggest", "seasonLine", "detail", "siteSearch", "videoModel",
-                "videoMultiPlayer", "videoMultiPreload",
+                "videoModelHandshake", "videoMultiPlayer", "videoMultiPreload",
+                "multiVideoDetailPreload", "videoPackPlayback", "commentList",
                 "companionSettings", "companionAbtest", "companionCue", "companionHistory",
                 "companionReport", "companionPlanSearch", "historyUpdate", "progressUpload",
             ),
@@ -242,6 +243,42 @@ class EndpointsTest {
             "history 的 book_type 是占位符：官方每次爆发是同一形状的多个类型连发，不复制端点副本",
             Endpoints["companionHistory"].query.contains("book_type" to "\$bookType"),
         )
+    }
+
+    /** 取流握手组：四条新端点按 2026-10-31 官方 record 844/845/885/886 对齐。 */
+    @Test
+    fun handshakeEndpointsMatchTheCapturedShapes() {
+        assertEquals(
+            "https://reading.snssdk.com/novel/player/video_model/v1/",
+            Endpoints["videoModelHandshake"].base,
+        )
+        assertEquals(
+            "https://reading.snssdk.com/novel/player/multi_video_detail/preload/v1",
+            Endpoints["multiVideoDetailPreload"].base,
+        )
+        assertEquals(
+            "https://api5-normal.fqnovel.com/reading/distribution/video_pack_fields/video_playback/v1/",
+            Endpoints["videoPackPlayback"].base,
+        )
+        assertEquals(
+            "https://reading.snssdk.com/novel/commentapi/comment/list/\$bookId/v1",
+            Endpoints["commentList"].base,
+        )
+        listOf("videoModelHandshake", "multiVideoDetailPreload", "commentList").forEach { id ->
+            val endpoint = Endpoints[id]
+            assertEquals("$id 是 POST", HttpMethod.POST, endpoint.method)
+            assertTrue("$id 要 gzip", endpoint.gzipBody)
+        }
+        assertTrue(
+            "video_model 握手 body 带 content_type=1001 且单 video_id 用剧 id",
+            Endpoints["videoModelHandshake"].bodyTemplate!!.contains("\"content_type\":1001") &&
+                Endpoints["videoModelHandshake"].bodyTemplate!!.contains("\"video_id\":\"\$seriesId\""),
+        )
+        assertTrue("detail preload body 带 image_shrink 固定串", Endpoints["multiVideoDetailPreload"].bodyTemplate!!.contains("image_shrink_datas_str"))
+        assertEquals("video_pack 是 POST（record 885 实证，不是 GET）", HttpMethod.POST, Endpoints["videoPackPlayback"].method)
+        assertTrue("video_pack 的 body 由调用方拼", Endpoints["videoPackPlayback"].binary)
+        assertFalse("video_pack 官方样本是明文 body", Endpoints["videoPackPlayback"].gzipBody)
+        assertEquals(setOf("comment-source", "server-channel"), Endpoints["commentList"].headers.keys)
     }
 
     private fun tableOf(endpoint: String): String =
