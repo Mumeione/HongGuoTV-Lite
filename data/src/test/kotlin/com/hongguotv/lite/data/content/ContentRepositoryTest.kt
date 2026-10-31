@@ -1095,4 +1095,55 @@ class ContentRepositoryTest {
         assertFailsWith<UpstreamError.Shape> { repo.detail("7") }
         assertEquals("结构错误不是风控，不要换设备", 0, renewals)
     }
+
+    /** 搜索批（方案 B，2026-10-30 晚定案）：联想首帧 = 打开搜索页，cue + plan 两连发；
+     *  提交搜索不再发 plan（官方提交走 search/tab，维持 B 计划）。 */
+    @Test
+    fun suggestFiresTheSearchBatchWithCueAndPlan() = runTest {
+        val transport = FakeTransport { request ->
+            route(request, search = searchBody(emptyList()), suggest = suggestBody(emptyList()))
+        }
+        val repo = ContentRepository(
+            http = transport,
+            devices = FixedDeviceIdentity(DeviceSnapshot(identity, DeviceProfile.DEFAULT)),
+            decoders = DecoderCapabilities { true },
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+
+        repo.suggest("魏")
+        assertEquals("打开搜索页两连发", 2, transport.urls.count { it.contains("/reading/bookapi/plan/v?") || it.contains("/reading/bookapi/search/cue/v") })
+        val first = transport.urls.single { it.contains("/reading/bookapi/plan/v?") }
+        assertTrue("无历史时 search_histories 整个省略：$first", !first.contains("search_histories"))
+        assertTrue("from=search_input_page", first.contains("from=search_input_page"))
+
+        repo.suggest("魏家")
+        assertEquals("同一会话不重发", 2, transport.urls.count { it.contains("/reading/bookapi/plan/v?") || it.contains("/reading/bookapi/search/cue/v") })
+    }
+
+    /** 搜索提交记录真实词：下个前台会话打开搜索页时，plan 的 search_histories 带上它。 */
+    @Test
+    fun searchSubmitFeedsTheNextSearchBatchHistory() = runTest {
+        val transport = FakeTransport { request ->
+            route(request, search = searchBody(emptyList()), suggest = suggestBody(emptyList()))
+        }
+        val repo = ContentRepository(
+            http = transport,
+            devices = FixedDeviceIdentity(DeviceSnapshot(identity, DeviceProfile.DEFAULT)),
+            decoders = DecoderCapabilities { true },
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+
+        repo.search("魏家逆子成首辅", ContentFilter.ALL)
+        assertEquals("提交搜索不发 plan", 0, transport.urls.count { it.contains("/reading/bookapi/plan/v?") })
+
+        // 退后台→回前台 = 新前台会话，再进搜索页：历史词进 search_histories
+        repo.stopPortraits()
+        repo.startPortraits()
+        repo.suggest("魏")
+        val plan = transport.urls.single { it.contains("/reading/bookapi/plan/v?") }
+        assertTrue(
+            "历史词进 search_histories：$plan",
+            plan.contains("search_histories=%5B%22%E9%AD%8F%E5%AE%B6%E9%80%86%E5%AD%90%E6%88%90%E9%A6%96%E8%BE%85%22%5D"),
+        )
+    }
 }

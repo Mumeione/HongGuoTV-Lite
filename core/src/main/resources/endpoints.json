@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "note": "上游协议形状的唯一事实来源。改端点、改参数、改静态 body、改变签名策略，都只改这个文件（dynamic body 例外：它由 core/protocol/MultiVideoRequest.kt 生成，端点这里只声明 binary + gzip）。Kotlin 侧由 protocol/Endpoints.kt 读取。query 用数组而不是对象：签名覆盖 query 的字节顺序，顺序是协议的一部分，不能被 JSON 对象的重排吞掉。模板里的 $name 全部是占位符（path/query/body 通用），body 中不要出现字面量 $；path 占位符的值要求调用方已按 urlEncode 编码，query 占位符由 PlainSigner 统一编码、调用方传原文。fallbackHost 只在主 host 连不通时启用（path/query 不变，签名按换后的 URL 重算）；gzip 的压缩/stub 顺序、headers 与 fallbackHost 的口径见 PROTOCOL.md。",
   "hosts": {
     "content": "https://api5-normal-sinfonlinea.fqnovel.com",
@@ -247,6 +247,53 @@
         ["full_field", "false"]
       ],
       "note": "配套画像：观看历史（未登录会回空列表，但请求本身是画像）。"
+    },
+    "companionReport": {
+      "host": "api5",
+      "path": "/reading/bookapi/client_report/v",
+      "method": "POST",
+      "signer": "full",
+      "queryProfile": "device",
+      "binary": true,
+      "gzip": true,
+      "note": "配套画像：会话打点。body 是调用方拼的信封 JSON（channel/device_type/key/os_version/platform/session_id/time_check/timestamp/value/version_code，value 为内层 JSON 字符串），gzip + x-ss-stub 由签名器按实际字节完成。样本：GP 包 record 663/665/689/700/836/855。"
+    },
+    "companionPlanSearch": {
+      "host": "api5",
+      "path": "/reading/bookapi/plan/v",
+      "method": "GET",
+      "signer": "full",
+      "queryProfile": "device",
+      "query": [
+        ["user_is_login", "0"],
+        ["bookstore_tab", "16"],
+        ["app_launch_time", "$appLaunchTime"],
+        ["bookstore_tab_type", "16"],
+        ["scene", "10"],
+        ["is_horizontal_screen", "false"],
+        ["last_book_consume_time", "0"],
+        ["limit", "0"],
+        ["tab_name", "feed"],
+        ["last_consume_interval", "0"],
+        ["from", "search_input_page"],
+        ["query_history_removed", "false"],
+        ["total_chapter_num", "0"],
+        ["offset", "0"],
+        ["current_chapter_num", "0"],
+        ["search_middle_page_version", "5"],
+        ["search_source", "1"],
+        ["new_search_middle_page", "true"],
+        ["reader_single_col_from_ip_strategy", "false"],
+        ["effective_inspire_time", "0"],
+        ["post_id", "0"],
+        ["search_histories", "$searchHistories"],
+        ["hot_word_exchange", "false"],
+        ["last_search_page_interval", "0"],
+        ["pad_column_detail", "0"],
+        ["client_ab_info", "{\"short_series_tab_new_search_page\":false,\"book_store_tab_new_search_page\":false,\"new_sug_page\":false,\"short_play_sug\":false,\"middle_style_from_video\":false,\"result_style_from_video\":false,\"search_middle_rank_style\":0}"],
+        ["gender", "2"]
+      ],
+      "note": "配套画像：搜索中间页（官方打开搜索页时与 cue 同时发，四榜数据就在它的响应里；样本 record 1211/6164 逐字参数）。search_histories 是 JSON 字符串数组（真实搜索词，签名器统一编码）；官方无历史时整个参数省略——调用方对空历史传副本端点（去掉该行）。与 companionPlan 的区别：路径无 :version 后缀、from=search_input_page、tab=16。"
     }
   }
 }

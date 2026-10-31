@@ -145,6 +145,28 @@ internal class AppGraph(
     }
 
     /**
+     * 宿主回前台：开启一个画像前台会话（冷启批/热启批由画像侧的会话闸去重——
+     * 首启时 init 那次已经开过，这里就是 no-op）。
+     * 不用 runCatching：它会吞 CancellationException，把取消伪装成普通失败，逐类型兜。
+     */
+    fun onHostResumed() {
+        scope.launch {
+            try {
+                contentRepository.startPortraits()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // 画像批失败静默：不阻塞前台恢复
+            }
+        }
+    }
+
+    /** 宿主退后台：一条 ug_session_duration(force) 收口，画像停手到下次前台。 */
+    fun onHostPaused() {
+        contentRepository.stopPortraits()
+    }
+
+    /**
      * 取流：`ContentPort.stream` + Range 分段 + CENC 逐样本解密，播放器只拿到一条可读流。
      * 分段请求的 UA 也取注册档案：从签名到 CDN 不能从平板切回手机。
      */
