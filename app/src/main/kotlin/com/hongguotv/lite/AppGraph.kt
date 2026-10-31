@@ -218,6 +218,10 @@ internal class AppGraph(
         navigator = navigator,
         media = media,
         scope = scope,
+        // 播放期上报：播放状态机报三件事实，协议与发送都在 data 层（这里只做接线）
+        onPlaybackPageEntered = contentRepository::onPlaybackPageEntered,
+        onPlaybackStarted = contentRepository::onPlaybackStarted,
+        onPlaybackStopped = contentRepository::onPlaybackStopped,
     )
 
     /** 收摊：取消作用域、停封面线程池与更新下载、把排队中的本地写入落盘后停掉写线程。 */

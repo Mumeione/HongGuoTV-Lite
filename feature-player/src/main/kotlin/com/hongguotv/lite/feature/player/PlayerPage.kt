@@ -690,6 +690,23 @@ internal class PlayerPage(
         engine.view().keepScreenOn = on
     }
 
+    /**
+     * 播放期上报的数据桥：状态机只给 vid 与集序号，页面把剧 id / 季号补齐后交给 `app`
+     * 注入的数据层。详情还没到手时没有可报的内容（取流也还没发）。
+     */
+    override fun playbackPageEntered(vid: String, index: Int) {
+        val data = detail ?: return
+        host.reportPlaybackPageEntered(data.series.id, vid, index, data.series.season)
+    }
+
+    override fun playbackStarted(vid: String, episodeDurationSec: Int) {
+        host.reportPlaybackStarted(vid, episodeDurationSec)
+    }
+
+    override fun playbackStopped() {
+        host.reportPlaybackStopped()
+    }
+
     override fun notify(text: String) {
         toast?.cancel()
         toast = Toast.makeText(ui.context, text, Toast.LENGTH_SHORT).apply { show() }

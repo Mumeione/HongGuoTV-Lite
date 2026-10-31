@@ -35,6 +35,14 @@ class PlayerFeature(
     val media: MediaPort,
     /** 主线程作用域，由 `app` 提供（`Dispatchers.Main`）。写盘/写设置的存活期比页面长。 */
     val scope: CoroutineScope,
+    /**
+     * 播放期上报的数据桥，由 `app` 注入（与 `isForeground` 同一模式）。播放层只报三件事实：
+     * 进播放页（取流前）、起播成功（带集时长秒）、停播；协议组装与发送全在 data 层。
+     */
+    private val onPlaybackPageEntered: (seriesId: String, vid: String, vidIndex: Int, seasonIndex: Int) -> Unit =
+        { _, _, _, _ -> },
+    private val onPlaybackStarted: (vid: String, episodeDurationSec: Int) -> Unit = { _, _ -> },
+    private val onPlaybackStopped: () -> Unit = {},
 ) {
 
     private val container = FrameLayout(ui.context)
@@ -78,5 +86,19 @@ class PlayerFeature(
         page?.release()
         page = null
         container.removeAllViews()
+    }
+
+    // ---------- 播放期上报数据桥（页面补齐剧/季后转发） ----------
+
+    internal fun reportPlaybackPageEntered(seriesId: String, vid: String, vidIndex: Int, seasonIndex: Int) {
+        onPlaybackPageEntered(seriesId, vid, vidIndex, seasonIndex)
+    }
+
+    internal fun reportPlaybackStarted(vid: String, episodeDurationSec: Int) {
+        onPlaybackStarted(vid, episodeDurationSec)
+    }
+
+    internal fun reportPlaybackStopped() {
+        onPlaybackStopped()
     }
 }
