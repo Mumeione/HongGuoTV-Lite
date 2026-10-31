@@ -20,7 +20,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -896,7 +895,7 @@ class ContentRepositoryTest {
 
     /**
      * 启动画像必须在**注册之后**签名：全新安装时构造期的快照为空，
-     * 那时 signers 里只有无签名通道，五个 full 端点会全部静默失败。
+     * 那时 signers 里只有无签名通道，会话批的四个 full 端点会全部静默失败。
      */
     @Test
     fun startPortraitsRegistersBeforeSigning() = runTest {
@@ -921,15 +920,19 @@ class ContentRepositoryTest {
         assertTrue("必须带注册下发的身份：${settings.url}", settings.url.contains("device_id=${identity.deviceId}"))
     }
 
-    /** 取流成功后要发一条播放画像（plan 带当前剧）；失败的那次不算。 */
+    /**
+     * 播放场景零画像请求：起播与换集/换清晰度都走 [ContentRepository.stream]，
+     * 官方专属播放页窗口内零 cue 零 plan（2026-10-31 请求级证据）——播放路径只该有取流请求。
+     *
+     * 顺带把"被裁端点"的回归也钉在这里：bookmall / content_extra_infos /
+     * read_history 写路径 / search/tab 在播放场景同样不得出现。
+     */
     @Test
-    fun successfulStreamTriggersThePlaybackPortrait() = runTest {
+    fun streamingSendsNoPortraitRequests() = runTest {
         val transport = FakeTransport { request ->
             when {
                 request.url.contains("/novel/player/video_detail/") -> videoDetailResponse()
                 request.url.contains("/multi_video_model/") -> multiDirect(requestVids(request))
-                request.url.contains("/reading/bookapi/plan/") -> """{"code":0,"data":[]}"""
-                request.url.contains("/reading/bookapi/search/cue/") -> """{"code":0,"data":{}}"""
                 else -> throw IOException("未预期的请求：${request.url}")
             }
         }
@@ -942,37 +945,22 @@ class ContentRepositoryTest {
 
         repo.detail("7")
         repo.stream("100", 720)
+        repo.stream("500", 1080)
 
-        val plan = transport.urls.singleOrNull { it.contains("/reading/bookapi/plan/") }
-        assertNotNull("取流成功后要发一条 plan 画像", plan)
-        assertTrue("plan 要带当前剧：$plan", plan!!.contains("book_id=7"))
-    }
-
-    /** 取流失败不算一次"在看剧"：不触发播放画像。 */
-    @Test
-    fun failedStreamDoesNotTriggerThePlaybackPortrait() = runTest {
-        val transport = FakeTransport { request ->
-            when {
-                request.url.contains("/novel/player/video_detail/") -> videoDetailResponse()
-                request.url.contains("/reading/bookapi/plan/") -> """{"code":0,"data":[]}"""
-                request.url.contains("/reading/bookapi/search/cue/") -> """{"code":0,"data":{}}"""
-                else -> """{"BaseResp":{"StatusCode":0},"code":0,"data":{}}"""
-            }
-        }
-        val repo = ContentRepository(
-            http = transport,
-            devices = FixedDeviceIdentity(DeviceSnapshot(identity, DeviceProfile.DEFAULT)),
-            decoders = DecoderCapabilities { true },
-            scope = CoroutineScope(Dispatchers.Unconfined),
-        )
-
-        repo.detail("7")
-        runCatching { repo.stream("100", 720) }
-
+        val played = transport.urls.dropWhile { !it.contains("/novel/player/video_detail/") }
+        assertTrue("播放路径只该有取流请求：$played", played.all { it.contains("/novel/player/") })
         assertTrue(
-            "取流失败不该发播放画像：${transport.urls}",
-            transport.urls.none { it.contains("/reading/bookapi/plan/") },
+            "播放场景零画像请求：${transport.urls}",
+            transport.urls.none { url ->
+                listOf("/service/settings/v3/", "/reading/bookapi/", "/abtest3-misc.zijieapi.com/").any(url::contains)
+            },
         )
+        transport.urls.forEach { url ->
+            assertTrue("bookmall 不该出现：$url", !url.contains("bookmall"))
+            assertTrue("content_extra_infos 不该出现：$url", !url.contains("content_extra_infos"))
+            assertTrue("read_history 写路径不该出现：$url", !url.contains("read_history/update"))
+            assertTrue("search/tab 不该出现：$url", !url.contains("search/tab"))
+        }
     }
 
     /** 当前请求的那一集不进缓存：重进播放必须重新取，缓存只服务"同批带回的其它集"。 */
@@ -1096,10 +1084,10 @@ class ContentRepositoryTest {
         assertEquals("结构错误不是风控，不要换设备", 0, renewals)
     }
 
-    /** 搜索批（方案 B，2026-10-30 晚定案）：联想首帧 = 打开搜索页，cue + plan 两连发；
+    /** 搜索批（方案 B，2026-10-31 主序修订）：联想首帧 = 打开搜索页，plan → cue 两连发；
      *  提交搜索不再发 plan（官方提交走 search/tab，维持 B 计划）。 */
     @Test
-    fun suggestFiresTheSearchBatchWithCueAndPlan() = runTest {
+    fun suggestFiresTheSearchBatchPlanThenCue() = runTest {
         val transport = FakeTransport { request ->
             route(request, search = searchBody(emptyList()), suggest = suggestBody(emptyList()))
         }
@@ -1111,10 +1099,14 @@ class ContentRepositoryTest {
         )
 
         repo.suggest("魏")
-        assertEquals("打开搜索页两连发", 2, transport.urls.count { it.contains("/reading/bookapi/plan/v?") || it.contains("/reading/bookapi/search/cue/v") })
-        val first = transport.urls.single { it.contains("/reading/bookapi/plan/v?") }
-        assertTrue("无历史时 search_histories 整个省略：$first", !first.contains("search_histories"))
-        assertTrue("from=search_input_page", first.contains("from=search_input_page"))
+        val batch = transport.urls.filter {
+            it.contains("/reading/bookapi/plan/v?") || it.contains("/reading/bookapi/search/cue/v")
+        }
+        assertEquals("打开搜索页两连发", 2, batch.size)
+        assertTrue("官方主序 plan 先 cue 后：$batch", batch[0].contains("/reading/bookapi/plan/v?"))
+        val plan = batch[0]
+        assertTrue("无历史时 search_histories 整个省略：$plan", !plan.contains("search_histories"))
+        assertTrue("from=search_input_page", plan.contains("from=search_input_page"))
 
         repo.suggest("魏家")
         assertEquals("同一会话不重发", 2, transport.urls.count { it.contains("/reading/bookapi/plan/v?") || it.contains("/reading/bookapi/search/cue/v") })

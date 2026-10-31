@@ -197,40 +197,6 @@
       ],
       "note": "配套画像：搜索默认词。搜索主链路仍是官网免签名接口，这里只作为画像流量。last_book_id 用 0 表示「这次启动还没消费过内容」，是官方新会话的形状。"
     },
-    "companionPlan": {
-      "host": "api5",
-      "path": "/reading/bookapi/plan/v:version/",
-      "method": "GET",
-      "signer": "full",
-      "queryProfile": "device",
-      "query": [
-        ["scene", "10"],
-        ["from", "single_col_same_ip_series"],
-        ["book_id", "$seriesId"],
-        ["new_search_middle_page", "false"],
-        ["bookstore_tab_type", "0"],
-        ["query_history_removed", "false"],
-        ["user_is_login", "0"],
-        ["bookstore_tab", "0"],
-        ["search_middle_page_version", "0"],
-        ["pad_column_detail", "0"],
-        ["hot_word_exchange", "false"],
-        ["filter_ids", "$seriesId"],
-        ["limit", "0"],
-        ["offset", "0"],
-        ["total_chapter_num", "0"],
-        ["current_chapter_num", "0"],
-        ["last_consume_interval", "0"],
-        ["last_search_page_interval", "0"],
-        ["last_book_consume_time", "0"],
-        ["post_id", "0"],
-        ["is_horizontal_screen", "false"],
-        ["reader_single_col_from_ip_strategy", "false"],
-        ["effective_inspire_time", "0"],
-        ["gender", "2"]
-      ],
-      "note": "配套画像：与 seasonLine 同接口、参数更全。只在播放会话里带当前 seriesId 发一次，不进季线主链路。"
-    },
     "companionHistory": {
       "host": "api5",
       "path": "/reading/bookapi/read_history/list/v",
@@ -293,7 +259,7 @@
         ["client_ab_info", "{\"short_series_tab_new_search_page\":false,\"book_store_tab_new_search_page\":false,\"new_sug_page\":false,\"short_play_sug\":false,\"middle_style_from_video\":false,\"result_style_from_video\":false,\"search_middle_rank_style\":0}"],
         ["gender", "2"]
       ],
-      "note": "配套画像：搜索中间页（官方打开搜索页时与 cue 同时发，四榜数据就在它的响应里；样本 record 1211/6164 逐字参数）。search_histories 是 JSON 字符串数组（真实搜索词，签名器统一编码）；官方无历史时整个参数省略——调用方对空历史传副本端点（去掉该行）。与 companionPlan 的区别：路径无 :version 后缀、from=search_input_page、tab=16。"
+      "note": "配套画像：搜索中间页（官方打开搜索页时与 cue 同时发，plan 先 cue 后；四榜数据就在它的响应里；样本 record 1211/6164 逐字参数）。search_histories 是 JSON 字符串数组（真实搜索词，签名器统一编码）；官方无历史时整个参数省略——调用方对空历史传副本端点（去掉该行）。与 seasonLine 同接口不同变体：路径无 :version 后缀、from=search_input_page、tab=16。"
     }
   }
 }

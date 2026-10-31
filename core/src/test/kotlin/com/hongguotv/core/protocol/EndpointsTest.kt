@@ -22,7 +22,7 @@ class EndpointsTest {
             setOf(
                 "deviceRegister", "suggest", "seasonLine", "detail", "siteSearch", "videoModel",
                 "videoMultiPlayer", "videoMultiPreload",
-                "companionSettings", "companionAbtest", "companionCue", "companionPlan", "companionHistory",
+                "companionSettings", "companionAbtest", "companionCue", "companionHistory",
                 "companionReport", "companionPlanSearch",
             ),
             Endpoints.all.keys,
@@ -201,14 +201,13 @@ class EndpointsTest {
         assertTrue(error.message.orEmpty().contains("fallback"))
     }
 
-    /** 配套画像：七个端点全部走完整套件 + 设备常量，settings 额外带 x-neptune。 */
+    /** 配套画像：六个端点全部走完整套件 + 设备常量，settings 额外带 x-neptune。 */
     @Test
     fun companionEndpointsAreSignedDeviceRequests() {
         val expectedBases = mapOf(
             "companionSettings" to "https://is.snssdk.com/service/settings/v3/",
             "companionAbtest" to "https://abtest3-misc.zijieapi.com/common",
             "companionCue" to "https://api5-normal.fqnovel.com/reading/bookapi/search/cue/v",
-            "companionPlan" to "https://api5-normal.fqnovel.com/reading/bookapi/plan/v:version/",
             "companionHistory" to "https://api5-normal.fqnovel.com/reading/bookapi/read_history/list/v",
             "companionReport" to "https://api5-normal.fqnovel.com/reading/bookapi/client_report/v",
             "companionPlanSearch" to "https://api5-normal.fqnovel.com/reading/bookapi/plan/v",
@@ -227,7 +226,7 @@ class EndpointsTest {
         assertTrue("settings 的 body 由调用方给（单个 0x00）", Endpoints["companionSettings"].binary)
         assertTrue("report 的 body 由调用方拼（信封 JSON），发送前 gzip", Endpoints["companionReport"].binary)
         assertTrue("report 要 gzip + x-ss-stub", Endpoints["companionReport"].gzipBody)
-        listOf("companionAbtest", "companionCue", "companionPlan", "companionHistory", "companionPlanSearch").forEach { id ->
+        listOf("companionAbtest", "companionCue", "companionHistory", "companionPlanSearch").forEach { id ->
             assertEquals("$id 是 GET", HttpMethod.GET, Endpoints[id].method)
             assertTrue("$id 的请求头不该有额外项", Endpoints[id].headers.isEmpty())
         }

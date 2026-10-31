@@ -19,8 +19,9 @@ import java.io.IOException
 /**
  * 配套画像的行为：会话批怎么发、搜索批怎么发、失败是否冒泡、后台是否停手。
  *
- * 口径（2026-10-30 收窄版 spec）：冷启批 7 / 热启批 5 / 搜索 cue+plan / 退后台 1 条收口；
- * 批内按官方顺序串行；bookmall、content_extra_infos、search/tab 永不出现。
+ * 口径（2026-10-30 收窄版 + 2026-10-31 播放批删除）：冷启批 7 / 热启批 5 / 搜索 plan+cue /
+ * 退后台 1 条收口；批内按官方顺序串行；播放页零配套（播放入口已删，回归在 ContentRepositoryTest）；
+ * bookmall、content_extra_infos、search/tab 永不出现。
  */
 class CompanionTrafficTest {
 
@@ -77,7 +78,6 @@ class CompanionTrafficTest {
         url.contains("/reading/bookapi/read_history/list/v") -> "history"
         url.contains("/reading/bookapi/client_report/v") -> "report"
         url.contains("/reading/bookapi/plan/v?") -> "plan-search"
-        url.contains("/reading/bookapi/plan/v:version/") -> "plan-playback"
         else -> "unknown"
     }
 
@@ -216,16 +216,16 @@ class CompanionTrafficTest {
     }
 
     @Test
-    fun `search session sends cue and plan together on open`() {
+    fun `search session sends plan before cue on open`() {
         val transport = FakeTransport()
         val traffic = traffic(transport)
 
         traffic.onSearchOpened(emptyList())
         traffic.onSearchOpened(emptyList())
         assertEquals("同一前台会话只发一批", 2, transport.requests.size)
-        assertEquals(listOf("cue", "plan-search"), transport.requests.map { kind(it.url) })
+        assertEquals("官方 7 组里 plan 先 cue 后 6 组", listOf("plan-search", "cue"), transport.requests.map { kind(it.url) })
 
-        val plan = transport.requests.last()
+        val plan = transport.requests.first()
         assertTrue("路径无 :version 后缀（官方搜索中间页形状）：${plan.url}", plan.url.contains("/reading/bookapi/plan/v?"))
         assertTrue("from=search_input_page", plan.url.contains("from=search_input_page"))
         assertTrue(
@@ -235,6 +235,8 @@ class CompanionTrafficTest {
         assertTrue("client_ab_info 照样本固定", plan.url.contains("client_ab_info="))
         assertTrue("search_middle_page_version=5（官方 10-30 晚样本）", plan.url.contains("search_middle_page_version=5"))
 
+        val cue = transport.requests.last()
+        assertTrue("cue 的 last_book_id 用新会话的 0：${cue.url}", cue.url.contains("last_book_id=0"))
         assertEquals("提交搜索不再发 plan（官方提交走 search/tab，维持 B 计划）", 2, transport.requests.size)
     }
 
@@ -250,15 +252,15 @@ class CompanionTrafficTest {
             plan.url.contains("search_histories=%5B%22%E9%AD%8F%E5%AE%B6%E9%80%86%E5%AD%90%E6%88%90%E9%A6%96%E8%BE%85%22%5D"),
         )
 
-        // 新会话（后台后回前台）：历史词还在，cue+plan 重新成批
+        // 新会话（后台后回前台）：历史词还在，plan + cue 重新成批
         traffic.onBackground()
         val afterCold = transport.requests.size
         traffic.onStartup()
         traffic.onSearchOpened(listOf("魏家逆子成首辅"))
         val secondBatch = transport.requests.drop(afterCold)
         assertEquals(
-            "新会话搜索批还是 cue+plan 两条收尾",
-            listOf("cue", "plan-search"),
+            "新会话搜索批还是 plan + cue 两条收尾",
+            listOf("plan-search", "cue"),
             secondBatch.takeLast(2).map { kind(it.url) },
         )
     }
@@ -278,6 +280,7 @@ class CompanionTrafficTest {
             assertTrue("content_extra_infos 不该出现：$url", !url.contains("content_extra_infos"))
             assertTrue("search/tab 维持 B 计划不发：$url", !url.contains("search/tab"))
             assertTrue("read_history 写路径不发：$url", !url.contains("read_history/update"))
+            assertTrue("播放上下文的 plan/v:version 已整块删除：$url", !url.contains("/plan/v:version"))
         }
     }
 
@@ -306,86 +309,5 @@ class CompanionTrafficTest {
 
         assertEquals("七条都失败也要各记一条事件", 7, record.events.count { it.first == "portrait.failed" })
         assertEquals(0, record.events.count { it.first == "portrait.sent" })
-    }
-
-    @Test
-    fun playbackSendsPlanAndCueWithTheSeriesId() {
-        val transport = FakeTransport()
-        val traffic = traffic(transport)
-
-        traffic.onPlayback("7")
-        traffic.onPlayback("7")
-
-        assertEquals("同一部剧只发一次", 2, transport.requests.size)
-        val plan = transport.requests.single { it.url.contains("/reading/bookapi/plan/") }
-        assertTrue("book_id 要带当前剧：${plan.url}", plan.url.contains("book_id=7"))
-        assertTrue("filter_ids 同源：${plan.url}", plan.url.contains("filter_ids=7"))
-        val cue = transport.requests.single { it.url.contains("/reading/bookapi/search/cue/v") }
-        assertTrue("cue 的 last_book_id 用当前剧：${cue.url}", cue.url.contains("last_book_id=7"))
-    }
-
-    /** 一次播放会话最多 3 条：第一部剧发 2 条，第二部只剩 1 条（plan），第三部不发。 */
-    @Test
-    fun sessionBudgetStopsAfterThreeRequests() {
-        val transport = FakeTransport()
-        val record = Recording()
-        val traffic = traffic(transport, record)
-
-        traffic.onPlayback("1")
-        traffic.onPlayback("2")
-        traffic.onPlayback("3")
-
-        assertEquals("3 = 2 + 1", 3, transport.requests.size)
-        assertTrue("预算用尽要留痕", record.events.any { it.first == "portrait.skipped" })
-    }
-
-    @Test
-    fun aNewSessionRefillsTheBudget() {
-        val transport = FakeTransport()
-        var now = 1_000L
-        val traffic = traffic(transport, clock = { now })
-
-        traffic.onPlayback("1")
-        traffic.onPlayback("2")
-        traffic.onPlayback("3")
-        now += 31 * 60 * 1000L
-        traffic.onPlayback("4")
-
-        assertEquals("新会话重新给 3 条预算", 5, transport.requests.size)
-    }
-
-    @Test
-    fun backgroundDoesNotSendPlaybackPortraits() {
-        val transport = FakeTransport()
-        val traffic = traffic(transport, foreground = { false })
-
-        traffic.onPlayback("7")
-
-        assertEquals(0, transport.requests.size)
-    }
-
-    /** `app_launch_time` 是启动时刻，不是每集的时间：形状要与抓包一致。 */
-    @Test
-    fun playbackCueKeepsTheLaunchTime() {
-        val transport = FakeTransport()
-        var now = 1_000L
-        val traffic = traffic(transport, clock = { now })
-
-        now = 50_000L
-        traffic.onPlayback("7")
-
-        val cue = transport.requests.single { it.url.contains("/reading/bookapi/search/cue/v") }
-        assertTrue("必须用启动时刻：${cue.url}", cue.url.contains("app_launch_time=1000"))
-    }
-
-    @Test
-    fun playbackIgnoresAnUnknownSeries() {
-        val transport = FakeTransport()
-        val traffic = traffic(transport)
-
-        traffic.onPlayback(null)
-        traffic.onPlayback("not-an-id")
-
-        assertEquals(0, transport.requests.size)
     }
 }

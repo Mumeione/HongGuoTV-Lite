@@ -61,7 +61,7 @@ class ContentRepository(
     private val clock: () -> Long = System::currentTimeMillis,
     /** 配套画像的宿主作用域。null = 不跑（单测与探针默认），生产由 AppGraph 传主线程作用域。 */
     private val scope: CoroutineScope? = null,
-    /** 前台判定：后台不新开播放画像（沿用宿主那条铁律）。 */
+    /** 前台判定：后台不新开搜索批（会话批由宿主生命周期驱动，不受此限）。 */
     private val isForeground: () -> Boolean = { true },
 ) : ContentPort {
 
@@ -224,8 +224,9 @@ class ContentRepository(
 
     override suspend fun suggest(keyword: String): List<Suggestion> {
         require(keyword.isNotBlank() && keyword.length <= 80) { "联想词无效" }
-        // 搜索批画像（方案 B）：官方打开搜索页就是 cue + plan 两连发（"猜你想搜"与四个
-        // 热榜的数据都在 plan 响应里）。这里以联想首帧为"打开搜索页"的信号，每会话一次。
+        // 搜索批画像（方案 B）：官方打开搜索页就是 plan + cue 两连发（plan 先，7 组样本里 6 组
+        // 如此；"猜你想搜"与四个热榜的数据都在 plan 响应里）。这里以联想首帧为"打开搜索页"
+        // 的信号，每会话一次。
         portraits?.onSearchOpened(searchTerms.toList())
         // 联想是输入辅助：网络与解析失败静默降级为空列表，不打断输入。
         // 端点换成官网的联想词接口（免签名、免设备注册），与搜索同一个来源。
@@ -416,7 +417,7 @@ class ContentRepository(
      *
      * suspend 是因为它必须先 [DeviceIdentitySource.ensure] 把身份装进签名器——
      * 构造时的快照可能为空（全新安装），那时 [signers] 只有无签名通道，
-     * 五个 full 端点全会静默失败。
+     * 会话批的四个 full 端点全会静默失败。
      */
     suspend fun startPortraits() {
         if (portraits == null) return
@@ -446,10 +447,7 @@ class ContentRepository(
 
     /** 取流的状态与编排都在 [StreamResolver]；这里只负责"先确保有身份，再交给它"。 */
     override suspend fun stream(vid: String, maxHeight: Int): StreamInfo = withDevice {
-        streams.stream(vid, maxHeight).also {
-            // 播放会话画像：只在真的取到流之后发（失败的那次不算"在看剧"）
-            portraits?.onPlayback(streams.seriesOf(vid))
-        }
+        streams.stream(vid, maxHeight)
     }
 
 
