@@ -230,6 +230,10 @@ class EndpointsTest {
             assertEquals("$id 是 GET", HttpMethod.GET, Endpoints[id].method)
             assertTrue("$id 的请求头不该有额外项", Endpoints[id].headers.isEmpty())
         }
+        assertTrue(
+            "history 的 book_type 是占位符：官方每次爆发是同一形状的多个类型连发，不复制端点副本",
+            Endpoints["companionHistory"].query.contains("book_type" to "\$bookType"),
+        )
     }
 
     private fun tableOf(endpoint: String): String =

@@ -109,6 +109,9 @@ class ContentRepository(
             diagnostics = diagnostics,
             isForeground = isForeground,
             clock = clock,
+            // client_report 的信封要设备档案（channel/机型/版本/cdid）；读当前已装的这份，
+            // 不传的话四条打点会在生产里被静默跳过（冷启批退化成 8 条）
+            snapshot = { applied },
         )
     }
 

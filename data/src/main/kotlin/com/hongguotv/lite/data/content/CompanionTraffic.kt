@@ -32,9 +32,9 @@ import java.util.UUID
  * 硬约束：
  * - **发了就丢**：读完响应体即弃，失败静默（只在 [DiagnosticsPort] 留一条事件）；
  * - **按会话组织**（节奏来自 2026-10-30 平板真实首用观测：官方冷启一批请求在 4 秒内
- *   爆发，我们不刻意压时序）：冷启批 7 条 / 热启批 5 条（settings → abtest → history →
- *   client_report 四/两连），搜索批 plan + cue 各一，退后台一条 ug_session_duration(force)
- *   后收口；批内**按官方顺序串行发送**，批间也串行（后发的批排队，不插队）；
+ *   爆发，我们不刻意压时序）：冷启批 12 条 / 热启批 8 条（差在四个 client_report 打点），
+ *   搜索批 plan + cue 各一，退后台一条 ug_session_duration(force) 后收口；批内**按官方
+ *   顺序串行发送**，批间也串行（后发的批排队，不插队）；
  * - **后台不跑**：没有定时器；批只由宿主的前后台切换与真实用户动作触发，
  *   批发送途中退到后台就停发剩余项；
  * - **形状如实**：参数照抓包逐字填（见 endpoints.json 的 companion* 条目），
@@ -149,9 +149,12 @@ internal class CompanionTraffic(
     // ---------- 会话批 ----------
 
     /**
-     * 冷启批 7 条：settings → abtest → history → ug_session_duration(start) →
-     * cold_attribution_request → cold_attribution_response → enter_category。
-     * 热启批 5 条：去掉 cold_attribution 一对，enter_category 的 is_first_launch=0。
+     * 冷启批 12 条：settings → abtest → cold_attribution 一对 → ug_session_duration(start)
+     * → enter_category → history 六连；热启批 8 条：settings → abtest → history 六连。
+     *
+     * 热启不带 client_report：官方六次热启爆发（10:37:28、10:41:31、10:50:31、16:14:12、
+     * 16:16:09、16:20:34）零打点，ug_start 与 enter_category 只在冷启窗出现过。
+     * 冷启顺序照 record 663 → 689 → 700 → 855。
      */
     private fun buildSessionBatch(cold: Boolean): List<Planned> {
         val now = clock()
@@ -163,17 +166,21 @@ internal class CompanionTraffic(
                 byteArrayOf(0),
             ),
             Planned("companionAbtest"),
-            Planned("companionHistory"),
         )
-        report(KEY_SESSION_DURATION, ugSessionValue(type = "start", durationMs = 0))?.let { items += it }
+        // 报告体要用设备档案（channel/机型/版本/cdid）：批前已经 ensure 过一次，
+        // 拿不到只可能是签名器还没装好——这四条整条跳过，settings/abtest/history 照发
         if (cold) {
             report(KEY_ATTRIBUTION_REQUEST, coldAttributionRequestValue(now))?.let { items += it }
             report(KEY_ATTRIBUTION_RESPONSE, coldAttributionResponseValue(now))?.let { items += it }
+            report(KEY_SESSION_DURATION, ugSessionValue(type = "start", durationMs = 0))?.let { items += it }
+            report(KEY_ENTER_CATEGORY, enterCategoryValue(now))?.let { items += it }
         }
-        report(KEY_ENTER_CATEGORY, enterCategoryValue(now, firstLaunch = cold))?.let { items += it }
-        // 没有设备档案（极端：签名器还没装上）时报告体拼不出来，这几条跳过——
-        // settings/abtest/history 仍然发，签名失败也只留一条静默诊断
-        return items.filter { it.body != null || it.endpointId != "companionReport" }
+        // 官方是随 feed 模块载入的一撮六种 book_type（record 1246/1452/1454/1457/1459/1466，
+        // 冷启后 ~11s）；我们无定时器，只能放批尾——顺序对、间隔是已知妥协
+        HISTORY_BOOK_TYPES.forEach { type ->
+            items += Planned("companionHistory", mapOf("bookType" to type))
+        }
+        return items
     }
 
     // ---------- client_report 信封与内层 value ----------
@@ -242,7 +249,7 @@ internal class CompanionTraffic(
         return JSONObject(text)
     }
 
-    private fun enterCategoryValue(now: Long, firstLaunch: Boolean): JSONObject = JSONObject().apply {
+    private fun enterCategoryValue(now: Long): JSONObject = JSONObject().apply {
         put("category_tab_type", 16)
         put("previous_bottom_tab_type", -1)
         put("category_name", "推荐")
@@ -252,7 +259,8 @@ internal class CompanionTraffic(
         put("category_type", 16)
         put("enter_type", "default")
         put("rank", "4")
-        put("is_first_launch", if (firstLaunch) 1 else 0)
+        // 只在冷启批发（热启窗口官方没有这个打点），所以恒为 1
+        put("is_first_launch", 1)
         put("local_time_ms", now)
         put("network_type", "online_other")
         put("_event_v3", 1)
@@ -333,6 +341,12 @@ internal class CompanionTraffic(
 
         /** ab_sdk_version：服务端下发的 AB 票，官方每请求实时变；我们按样本固定值填形状。 */
         const val AB_SDK_VERSION = "18271539,18684335,18350769"
+
+        /**
+         * history 六连的 book_type 固定序：官方每次 burst 都发五六种类型（近似并发加载，
+         * 顺序不固定），我们按这个序发全，不复制五个端点副本。
+         */
+        val HISTORY_BOOK_TYPES = listOf("5", "0", "1", "2", "3", "4")
 
         /**
          * cold_attribution_response 的内层 value（GP 样本 record 689 逐字结构）。

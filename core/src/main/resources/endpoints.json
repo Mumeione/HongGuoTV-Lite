@@ -204,7 +204,7 @@
       "signer": "full",
       "queryProfile": "device",
       "query": [
-        ["book_type", "0"],
+        ["book_type", "$bookType"],
         ["offset", "0"],
         ["limit", "0"],
         ["query_soft_deleted", "false"],
@@ -212,7 +212,7 @@
         ["last_min_read_timestamp_ms", "0"],
         ["full_field", "false"]
       ],
-      "note": "配套画像：观看历史（未登录会回空列表，但请求本身是画像）。"
+      "note": "配套画像：观看历史（未登录会回空列表，但请求本身是画像）。官方每次爆发是同一形状的五六种 book_type 连发（record 1246/1452/1454/1457/1459/1466），所以 book_type 走占位符，由调用方按类型发多条，不复制端点副本。"
     },
     "companionReport": {
       "host": "api5",

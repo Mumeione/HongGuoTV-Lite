@@ -921,6 +921,38 @@ class ContentRepositoryTest {
     }
 
     /**
+     * 冷启批要真的凑满 12 条：client_report 的信封要用设备档案（channel/机型/版本/cdid），
+     * 组装层不把快照交给画像，四条打点会被静默跳过——生产上冷启批退化成 8 条，与热启同形。
+     */
+    @Test
+    fun coldStartSendsTheWholeTwelveRequestBatch() = runTest {
+        val transport = FakeTransport { "{}" }
+        val repo = ContentRepository(
+            http = transport,
+            devices = FixedDeviceIdentity(DeviceSnapshot(identity, DeviceProfile.DEFAULT)),
+            decoders = DecoderCapabilities { true },
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+
+        repo.startPortraits()
+
+        val portraits = transport.urls.filter { url ->
+            listOf("/service/settings/v3/", "/abtest3-misc.zijieapi.com/", "/reading/bookapi/").any(url::contains)
+        }
+        assertEquals("冷启批 12 条：$portraits", 12, portraits.size)
+        assertEquals(
+            "四条打点一条都不能少",
+            4,
+            portraits.count { it.contains("/reading/bookapi/client_report/v") },
+        )
+        assertEquals(
+            "history 六种 book_type 都要发",
+            6,
+            portraits.count { it.contains("/reading/bookapi/read_history/list/v") },
+        )
+    }
+
+    /**
      * 播放场景零画像请求：起播与换集/换清晰度都走 [ContentRepository.stream]，
      * 官方专属播放页窗口内零 cue 零 plan（2026-10-31 请求级证据）——播放路径只该有取流请求。
      *

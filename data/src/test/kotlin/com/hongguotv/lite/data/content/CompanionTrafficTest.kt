@@ -19,9 +19,9 @@ import java.io.IOException
 /**
  * 配套画像的行为：会话批怎么发、搜索批怎么发、失败是否冒泡、后台是否停手。
  *
- * 口径（2026-10-30 收窄版 + 2026-10-31 播放批删除）：冷启批 7 / 热启批 5 / 搜索 plan+cue /
- * 退后台 1 条收口；批内按官方顺序串行；播放页零配套（播放入口已删，回归在 ContentRepositoryTest）；
- * bookmall、content_extra_infos、search/tab 永不出现。
+ * 口径（2026-10-31 定）：冷启批 12 / 热启批 8 / 搜索 plan+cue / 退后台 1 条收口；
+ * 批内按官方顺序串行；播放页零配套（这里没有播放入口，播放场景的回归在 ContentRepositoryTest）；
+ * bookmall、content_extra_infos、read_history 写路径、search/tab 永不出现。
  */
 class CompanionTrafficTest {
 
@@ -81,6 +81,10 @@ class CompanionTrafficTest {
         else -> "unknown"
     }
 
+    /** history 六连的 book_type（query 里唯一会变的那一项）。 */
+    private fun bookType(url: String): String =
+        Regex("book_type=(\\d+)").find(url)?.groupValues?.get(1) ?: "none"
+
     /** 签名器输出的 body 已是 gzip 字节（x-ss-stub 覆盖的就是它），解压回来对信封做断言。 */
     private fun reportBody(request: SignedRequest): JSONObject {
         val plain = java.util.zip.GZIPInputStream(request.body!!.inputStream()).readBytes()
@@ -88,7 +92,7 @@ class CompanionTrafficTest {
     }
 
     @Test
-    fun `cold startup sends the session batch of seven in official order`() {
+    fun `cold startup sends the session batch of twelve in official order`() {
         val transport = FakeTransport()
         val record = Recording()
         val traffic = traffic(transport, record)
@@ -96,10 +100,29 @@ class CompanionTrafficTest {
         traffic.onStartup()
         traffic.onStartup()
 
-        assertEquals("会话进行中重复调用不该重复发", 7, transport.requests.size)
+        assertEquals("会话进行中重复调用不该重复发", 12, transport.requests.size)
         assertEquals(
-            listOf("settings", "abtest", "history", "report", "report", "report", "report"),
+            listOf(
+                "settings", "abtest",
+                "report", "report", "report", "report",
+                "history", "history", "history", "history", "history", "history",
+            ),
             transport.requests.map { kind(it.url) },
+        )
+        assertEquals(
+            "冷启打点顺序照官方冷启窗（record 663 → 689 → 700 → 855）",
+            listOf(
+                "cold_attribution_request",
+                "cold_attribution_response",
+                "ug_session_duration",
+                "enter_category",
+            ),
+            transport.requests.filter { kind(it.url) == "report" }.map { reportBody(it).getString("key") },
+        )
+        assertEquals(
+            "history 六连固定序 5,0,1,2,3,4",
+            listOf("5", "0", "1", "2", "3", "4"),
+            transport.requests.filter { kind(it.url) == "history" }.map { bookType(it.url) },
         )
         assertTrue("冷批诊断", record.events.any {
             it.first == "portrait.batch" && it.second["kind"] == "session-cold"
@@ -113,11 +136,7 @@ class CompanionTrafficTest {
 
         val reports = transport.requests.filter { kind(it.url) == "report" }
         assertEquals(4, reports.size)
-        val keys = reports.map { reportBody(it).getString("key") }
-        assertEquals(
-            listOf("ug_session_duration", "cold_attribution_request", "cold_attribution_response", "enter_category"),
-            keys,
-        )
+        val byKey = reports.associateBy { reportBody(it).getString("key") }
         reports.forEach { request ->
             val body = reportBody(request)
             assertEquals("googleplay", body.getString("channel"))
@@ -136,16 +155,25 @@ class CompanionTrafficTest {
             assertEquals("gzip", request.headers["Content-Encoding"])
             assertTrue("x-ss-stub 必须有", request.headers.containsKey("x-ss-stub"))
         }
-        val start = JSONObject(reportBody(reports[0]).getString("value"))
-        assertEquals("start", start.getString("type"))
-        assertTrue("start 打点 session_id 以 #0 结尾", reportBody(reports[0]).getString("session_id").endsWith("#0"))
-        val response = JSONObject(reportBody(reports[2]).getString("value"))
+        val start = byKey.getValue("ug_session_duration")
+        assertEquals("start", JSONObject(reportBody(start).getString("value")).getString("type"))
+        assertTrue(
+            "start 打点 session_id 以 #0 结尾",
+            reportBody(start).getString("session_id").endsWith("#0"),
+        )
+        reports.filter { it !== start }.forEach { request ->
+            assertTrue(
+                "其余打点 session_id 以 #1 结尾：${request.url}",
+                reportBody(request).getString("session_id").endsWith("#1"),
+            )
+        }
+        val response = JSONObject(reportBody(byKey.getValue("cold_attribution_response")).getString("value"))
         assertTrue(
             "attribution_response 带官方 toString blob",
             response.getString("data").contains("ColdStartAttributionModel"),
         )
-        val enter = JSONObject(reportBody(reports[3]).getString("value"))
-        assertEquals("冷启 is_first_launch=1", 1, enter.getInt("is_first_launch"))
+        val enter = JSONObject(reportBody(byKey.getValue("enter_category")).getString("value"))
+        assertEquals("enter_category 只在冷启批发，恒为首次启动", 1, enter.getInt("is_first_launch"))
     }
 
     @Test
@@ -159,13 +187,15 @@ class CompanionTrafficTest {
         traffic.onStartup()
 
         val warm = transport.requests.drop(afterCold)
-        assertEquals("热启批 5 条", 5, warm.size)
+        assertEquals("热启批 8 条", 8, warm.size)
         assertEquals(
-            listOf("settings", "abtest", "history", "report", "report"),
+            listOf("settings", "abtest", "history", "history", "history", "history", "history", "history"),
             warm.map { kind(it.url) },
         )
-        val enter = JSONObject(reportBody(warm.last()).getString("value"))
-        assertEquals("热启 is_first_launch=0", 0, enter.getInt("is_first_launch"))
+        assertTrue(
+            "热启不该有 client_report（官方热启窗口零打点）：${warm.map { it.url }}",
+            warm.none { kind(it.url) == "report" },
+        )
     }
 
     @Test
@@ -307,7 +337,7 @@ class CompanionTrafficTest {
 
         traffic.onStartup()
 
-        assertEquals("七条都失败也要各记一条事件", 7, record.events.count { it.first == "portrait.failed" })
+        assertEquals("十二条都失败也要各记一条事件", 12, record.events.count { it.first == "portrait.failed" })
         assertEquals(0, record.events.count { it.first == "portrait.sent" })
     }
 }
