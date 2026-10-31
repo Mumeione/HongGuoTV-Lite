@@ -23,7 +23,7 @@ class EndpointsTest {
                 "deviceRegister", "suggest", "seasonLine", "detail", "siteSearch", "videoModel",
                 "videoMultiPlayer", "videoMultiPreload",
                 "companionSettings", "companionAbtest", "companionCue", "companionHistory",
-                "companionReport", "companionPlanSearch",
+                "companionReport", "companionPlanSearch", "historyUpdate", "progressUpload",
             ),
             Endpoints.all.keys,
         )
@@ -201,7 +201,7 @@ class EndpointsTest {
         assertTrue(error.message.orEmpty().contains("fallback"))
     }
 
-    /** 配套画像：六个端点全部走完整套件 + 设备常量，settings 额外带 x-neptune。 */
+    /** 配套画像：八个端点全部走完整套件 + 设备常量，settings 额外带 x-neptune。 */
     @Test
     fun companionEndpointsAreSignedDeviceRequests() {
         val expectedBases = mapOf(
@@ -211,6 +211,8 @@ class EndpointsTest {
             "companionHistory" to "https://api5-normal.fqnovel.com/reading/bookapi/read_history/list/v",
             "companionReport" to "https://api5-normal.fqnovel.com/reading/bookapi/client_report/v",
             "companionPlanSearch" to "https://api5-normal.fqnovel.com/reading/bookapi/plan/v",
+            "historyUpdate" to "https://api5-normal.fqnovel.com/reading/bookapi/read_history/update/v",
+            "progressUpload" to "https://api5-normal.fqnovel.com/reading/bookapi/read_progress/upload/v",
         )
         expectedBases.forEach { (id, base) ->
             val endpoint = Endpoints[id]
@@ -226,6 +228,12 @@ class EndpointsTest {
         assertTrue("settings 的 body 由调用方给（单个 0x00）", Endpoints["companionSettings"].binary)
         assertTrue("report 的 body 由调用方拼（信封 JSON），发送前 gzip", Endpoints["companionReport"].binary)
         assertTrue("report 要 gzip + x-ss-stub", Endpoints["companionReport"].gzipBody)
+        listOf("historyUpdate", "progressUpload").forEach { id ->
+            val endpoint = Endpoints[id]
+            assertEquals("$id 是 POST", HttpMethod.POST, endpoint.method)
+            assertTrue("$id 的 body 由调用方拼（当前剧/集动态）", endpoint.binary)
+            assertTrue("$id 要 gzip + x-ss-stub", endpoint.gzipBody)
+        }
         listOf("companionAbtest", "companionCue", "companionHistory", "companionPlanSearch").forEach { id ->
             assertEquals("$id 是 GET", HttpMethod.GET, Endpoints[id].method)
             assertTrue("$id 的请求头不该有额外项", Endpoints[id].headers.isEmpty())

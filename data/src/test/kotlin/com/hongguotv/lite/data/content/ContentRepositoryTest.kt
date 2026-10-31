@@ -953,11 +953,13 @@ class ContentRepositoryTest {
     }
 
     /**
-     * 播放场景零画像请求：起播与换集/换清晰度都走 [ContentRepository.stream]，
-     * 官方专属播放页窗口内零 cue 零 plan（2026-10-31 请求级证据）——播放路径只该有取流请求。
+     * **只调用 [ContentRepository.stream] 的路径**零画像请求：播放页的观剧上报走独立的数据桥
+     * （`onPlaybackPageEntered/Started/Stopped`，回归在 CompanionTrafficTest 与
+     * PlaybackSessionTest），取流本身不加任何 cue/plan 或播放期上报。
      *
      * 顺带把"被裁端点"的回归也钉在这里：bookmall / content_extra_infos /
-     * read_history 写路径 / search/tab 在播放场景同样不得出现。
+     * search/tab 在取流路径同样不得出现；history 写端点只能由播放数据桥触发，不能由
+     * stream 自己发。
      */
     @Test
     fun streamingSendsNoPortraitRequests() = runTest {

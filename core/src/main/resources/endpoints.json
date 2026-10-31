@@ -222,7 +222,27 @@
       "queryProfile": "device",
       "binary": true,
       "gzip": true,
-      "note": "配套画像：会话打点。body 是调用方拼的信封 JSON（channel/device_type/key/os_version/platform/session_id/time_check/timestamp/value/version_code，value 为内层 JSON 字符串），gzip + x-ss-stub 由签名器按实际字节完成。样本：GP 包 record 663/665/689/700/836/855。"
+      "note": "配套画像：会话打点。body 是调用方拼的信封 JSON（channel/device_type/key/os_version/platform/session_id/time_check/timestamp/value/version_code，value 为内层 JSON 字符串），gzip + x-ss-stub 由签名器按实际字节完成。样本：GP 包 record 663/665/689/700/836/855；播放期三个 key（enter_undertake_landing_page / video_play_new / ug_session_duration(force)）见 record 879/940/939/1097/1192/949/1344。信封 session_id 是普通会话 uuid（start 打点 #0，其余 #1），内层 ug_session_uuid 是播放会话自己的 uuid。"
+    },
+    "historyUpdate": {
+      "host": "api5",
+      "path": "/reading/bookapi/read_history/update/v",
+      "method": "POST",
+      "signer": "full",
+      "queryProfile": "device",
+      "binary": true,
+      "gzip": true,
+      "note": "播放期起播标记（read_history/update/v）：body 是调用方按当前剧/集拼的 update_datas JSON（position/duration 全 0，语义是「开始看」而不是进度同步），gzip + x-ss-stub 由签名器按实际字节完成。形状见 record 1440；GP 播放期归档的 936 与之同形，信封 host 是 api5-normal（我们按 GP 口径选 api5）。book_type=2：取流桶 1004 是短剧，短剧样本（1440，book_id+vid）用 2；936/948 的 feed 演员内容用 4——我们只取 1004，恒 2。"
+    },
+    "progressUpload": {
+      "host": "api5",
+      "path": "/reading/bookapi/read_progress/upload/v",
+      "method": "POST",
+      "signer": "full",
+      "queryProfile": "device",
+      "binary": true,
+      "gzip": true,
+      "note": "播放期起播标记的进度一侧（read_progress/upload/v）：body 是调用方按当前剧/集拼的 books JSON（current_play_time/page_progress_rate 全 0），与 history/update 同一个 book_type 口径；形状见 record 1441（国内包样本，信封 host 是 sinfonlineb）。我们按 GP 口径用 api5（record 936 的 GP 信封 host）。"
     },
     "companionPlanSearch": {
       "host": "api5",

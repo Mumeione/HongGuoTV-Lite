@@ -9,8 +9,15 @@ import com.hongguotv.core.protocol.SignedRequest
 import com.hongguotv.lite.data.http.HttpTransport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,10 +26,11 @@ import java.io.IOException
 /**
  * 配套画像的行为：会话批怎么发、搜索批怎么发、失败是否冒泡、后台是否停手。
  *
- * 口径（2026-10-31 定）：冷启批 12 / 热启批 8 / 搜索 plan+cue / 退后台 1 条收口；
- * 批内按官方顺序串行；播放页零配套（这里没有播放入口，播放场景的回归在 ContentRepositoryTest）；
- * bookmall、content_extra_infos、read_history 写路径、search/tab 永不出现。
+ * 口径（2026-10-31 定）：冷启批 12 / 热启批 8 / 搜索 plan+cue / 退后台 1 条收口 /
+ * 播放期一撮（进播放页 → 起播 → 起播标记对 → 10/15/30 秒滚动）；批内按官方顺序串行；
+ * bookmall、content_extra_infos、search/tab 永不出现。
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class CompanionTrafficTest {
 
     private class FakeTransport(private val respond: (SignedRequest) -> String = { "{}" }) : HttpTransport {
@@ -61,14 +69,17 @@ class CompanionTrafficTest {
         record: Recording = Recording(),
         foreground: () -> Boolean = { true },
         clock: () -> Long = { 1_000L },
+        scope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined),
+        pause: suspend (Long) -> Unit = { delay(it) },
     ) = CompanionTraffic(
         http = transport,
         sign = { endpoint, values, body -> signer.signWithBody(endpoint, values, body) },
-        scope = CoroutineScope(Dispatchers.Unconfined),
+        scope = scope,
         diagnostics = record,
         isForeground = foreground,
         clock = clock,
         snapshot = { snapshot },
+        pause = pause,
     )
 
     private fun kind(url: String): String = when {
@@ -76,6 +87,8 @@ class CompanionTrafficTest {
         url.contains("/common?") -> "abtest"
         url.contains("/reading/bookapi/search/cue/v") -> "cue"
         url.contains("/reading/bookapi/read_history/list/v") -> "history"
+        url.contains("/reading/bookapi/read_history/update/v") -> "history-update"
+        url.contains("/reading/bookapi/read_progress/upload/v") -> "progress-upload"
         url.contains("/reading/bookapi/client_report/v") -> "report"
         url.contains("/reading/bookapi/plan/v?") -> "plan-search"
         else -> "unknown"
@@ -86,7 +99,10 @@ class CompanionTrafficTest {
         Regex("book_type=(\\d+)").find(url)?.groupValues?.get(1) ?: "none"
 
     /** 签名器输出的 body 已是 gzip 字节（x-ss-stub 覆盖的就是它），解压回来对信封做断言。 */
-    private fun reportBody(request: SignedRequest): JSONObject {
+    private fun reportBody(request: SignedRequest): JSONObject = jsonBody(request)
+
+    /** history/update 与 progress/upload 的 body 也是 gzip（签名器按实际字节压缩）。 */
+    private fun jsonBody(request: SignedRequest): JSONObject {
         val plain = java.util.zip.GZIPInputStream(request.body!!.inputStream()).readBytes()
         return JSONObject(String(plain, Charsets.UTF_8))
     }
@@ -296,7 +312,7 @@ class CompanionTrafficTest {
     }
 
     @Test
-    fun `dropped endpoints never appear in any batch`() {
+    fun `dropped endpoints never appear in session or search batches`() {
         val transport = FakeTransport()
         val traffic = traffic(transport)
 
@@ -309,9 +325,229 @@ class CompanionTrafficTest {
             assertTrue("bookmall 不该出现：$url", !url.contains("bookmall"))
             assertTrue("content_extra_infos 不该出现：$url", !url.contains("content_extra_infos"))
             assertTrue("search/tab 维持 B 计划不发：$url", !url.contains("search/tab"))
-            assertTrue("read_history 写路径不发：$url", !url.contains("read_history/update"))
+            assertTrue("会话/搜索批不发 history 写路径：$url", !url.contains("read_history/update"))
             assertTrue("播放上下文的 plan/v:version 已整块删除：$url", !url.contains("/plan/v:version"))
         }
+    }
+
+    // ---------- 播放期 ----------
+
+    /**
+     * 一次播放的请求顺序与官方一致：enter（取流前）→ video_play_new → 起播标记对
+     * → ug_session_duration(force) 10/15/30 秒滚动。滚动 duration 从进播放页起累计。
+     */
+    @Test
+    fun `one playback sends enter then play then markers then rolling force`() = runTest {
+        val transport = FakeTransport()
+        val traffic = traffic(
+            transport,
+            clock = { 1_000_000L + testScheduler.currentTime },
+            scope = this,
+        )
+
+        traffic.onPlaybackPageEntered(SERIES, VID, 0, 1)
+        traffic.onPlaybackStarted(VID, 49)
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                "report", "report", "history-update", "progress-upload",
+                "report", "report", "report",
+            ),
+            transport.requests.map { kind(it.url) },
+        )
+        val reports = transport.requests.filter { kind(it.url) == "report" }
+        assertEquals(
+            "播放期 report 的 key 顺序",
+            listOf(
+                "enter_undertake_landing_page", "video_play_new",
+                "ug_session_duration", "ug_session_duration", "ug_session_duration",
+            ),
+            reports.map { reportBody(it).getString("key") },
+        )
+
+        val enter = JSONObject(reportBody(reports[0]).getString("value"))
+        val playbackUuid = enter.getString("ug_session_uuid")
+        assertEquals("book_id 是当前剧集 id", SERIES, enter.getString("book_id"))
+        assertEquals("video", enter.getString("scene"))
+        assertEquals("player", enter.getString("position"))
+        assertNotEquals(
+            "播放会话 uuid 独立于普通会话 uuid",
+            reportBody(reports[0]).getString("session_id").substringBefore('#'),
+            playbackUuid,
+        )
+
+        val video = JSONObject(reportBody(reports[1]).getString("value"))
+        assertEquals("集时长秒", 49, video.getInt("episode_duration"))
+        assertEquals(playbackUuid, video.getString("ug_session_uuid"))
+        assertTrue("video_play_new 的固定字段照样本", video.getString("category_name") == "推荐")
+
+        val history = jsonBody(transport.requests.single { kind(it.url) == "history-update" })
+        val update = history.getJSONArray("update_datas").getJSONObject(0)
+        assertEquals(SERIES.toLong(), update.getLong("book_id"))
+        assertEquals("我们只取 1004 短剧桶 → book_type=2", 2, update.getInt("book_type"))
+        assertEquals(VID.toLong(), update.getLong("vid"))
+        assertEquals(0, update.getInt("vid_index"))
+        assertEquals(1, update.getInt("season_index"))
+
+        val progress = jsonBody(transport.requests.single { kind(it.url) == "progress-upload" })
+        val book = progress.getJSONArray("books").getJSONObject(0)
+        assertEquals(SERIES, book.getString("book_id"))
+        assertEquals(2, book.getInt("book_type"))
+        assertEquals(VID, book.getString("item_id"))
+
+        val forces = reports.drop(2).map { JSONObject(reportBody(it).getString("value")) }
+        assertEquals(
+            "滚动上报累计 10/15/30 秒",
+            listOf(10_000L, 15_000L, 30_000L),
+            forces.map { it.getLong("duration") },
+        )
+        assertTrue(
+            "同一播放会话的滚动都用同一个 uuid",
+            forces.all { it.getString("ug_session_uuid") == playbackUuid },
+        )
+    }
+
+    /** 换集：enter/video/标记对重发，滚动沿用同一播放会话的 uuid 与累计时长。 */
+    @Test
+    fun `switching episodes re-announces and keeps the same playback uuid`() = runTest {
+        val transport = FakeTransport()
+        val traffic = traffic(
+            transport,
+            clock = { 1_000_000L + testScheduler.currentTime },
+            scope = this,
+        )
+
+        traffic.onPlaybackPageEntered(SERIES, VID, 0, 1)
+        traffic.onPlaybackStarted(VID, 45)
+        advanceTimeBy(3_100)
+        runCurrent()
+
+        traffic.onPlaybackPageEntered(SERIES, VID_2, 1, 1)
+        traffic.onPlaybackStarted(VID_2, 50)
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                "report", "report", "history-update", "progress-upload",
+                "report", "report", "history-update", "progress-upload",
+                "report", "report", "report",
+            ),
+            transport.requests.map { kind(it.url) },
+        )
+        val reports = transport.requests.filter { kind(it.url) == "report" }
+        val playbackReports = reports.map {
+            reportBody(it).getString("key") to JSONObject(reportBody(it).getString("value"))
+        }
+        val enters = playbackReports.filter { it.first == "enter_undertake_landing_page" }.map { it.second }
+        val videos = playbackReports.filter { it.first == "video_play_new" }.map { it.second }
+        val playbackUuid = enters.first().getString("ug_session_uuid")
+        assertEquals("换集沿用播放会话 uuid", playbackUuid, enters.last().getString("ug_session_uuid"))
+
+        assertEquals(listOf(45, 50), videos.map { it.getInt("episode_duration") })
+        assertEquals(playbackUuid, videos.last().getString("ug_session_uuid"))
+
+        val updates = transport.requests.filter { kind(it.url) == "history-update" }
+        val second = jsonBody(updates.last()).getJSONArray("update_datas").getJSONObject(0)
+        assertEquals(VID_2.toLong(), second.getLong("vid"))
+        assertEquals(1, second.getInt("vid_index"))
+
+        val forces = playbackReports.filter { it.first == "ug_session_duration" }.map { it.second }
+        assertEquals(
+            "滚动时长从进播放页起累计，不随换集重置",
+            listOf(10_000L, 15_000L, 30_000L),
+            forces.map { it.getLong("duration") },
+        )
+    }
+
+    /** 退后台：滚动停发并留 portrait.aborted；回前台重新播放换一支新 uuid。 */
+    @Test
+    fun `background stops rolling and a replay gets a new playback uuid`() = runTest {
+        val record = Recording()
+        val transport = FakeTransport()
+        val traffic = traffic(
+            transport,
+            record,
+            clock = { 1_000_000L + testScheduler.currentTime },
+            scope = this,
+        )
+
+        traffic.onPlaybackPageEntered(SERIES, VID, 0, 1)
+        traffic.onPlaybackStarted(VID, 45)
+        advanceTimeBy(10_100)
+        runCurrent()
+        val firstUuid = transport.requests
+            .filter { kind(it.url) == "report" }
+            .map { reportBody(it).getString("key") to JSONObject(reportBody(it).getString("value")) }
+            .filter { it.first == "ug_session_duration" }
+            .last().second.getString("ug_session_uuid")
+        traffic.onPlaybackStopped()
+        assertTrue(
+            "停发要留痕：${record.events}",
+            record.events.any { it.first == "portrait.aborted" && it.second["kind"] == "playback-roll" },
+        )
+
+        val before = transport.requests.size
+        advanceUntilIdle()
+        assertEquals("退后台后剩余滚动一条不发", before, transport.requests.size)
+
+        traffic.onPlaybackStarted(VID, 45)
+        advanceUntilIdle()
+        val replay = transport.requests.drop(before)
+            .filter { kind(it.url) == "report" }
+            .map { reportBody(it).getString("key") to JSONObject(reportBody(it).getString("value")) }
+            .first { it.first == "video_play_new" }
+            .second
+        assertNotEquals("回前台重新播放换新播放会话 uuid", firstUuid, replay.getString("ug_session_uuid"))
+    }
+
+    /** 集时长缺失：episode_duration=0，不抛异常、不停更。 */
+    @Test
+    fun `missing episode duration is reported as zero`() = runTest {
+        val transport = FakeTransport()
+        val traffic = traffic(
+            transport,
+            clock = { 1_000_000L + testScheduler.currentTime },
+            scope = this,
+        )
+
+        traffic.onPlaybackPageEntered(SERIES, VID, 0, 1)
+        traffic.onPlaybackStarted(VID, 0)
+        advanceUntilIdle()
+
+        val video = transport.requests
+            .filter { kind(it.url) == "report" }
+            .map { reportBody(it) }
+            .single { it.getString("key") == "video_play_new" }
+            .let { JSONObject(it.getString("value")) }
+        assertEquals(0, video.getInt("episode_duration"))
+    }
+
+    /** 后台零请求：后台起播不占"已报"名额，回前台后的起播才真正发出。 */
+    @Test
+    fun `a start while background waits for the next foreground start`() = runTest {
+        var foreground = false
+        val transport = FakeTransport()
+        val traffic = traffic(
+            transport,
+            foreground = { foreground },
+            clock = { 1_000_000L + testScheduler.currentTime },
+            scope = this,
+        )
+
+        traffic.onPlaybackPageEntered(SERIES, VID, 0, 1)
+        traffic.onPlaybackStarted(VID, 45)
+        advanceUntilIdle()
+        assertEquals("后台一条请求都不发", 0, transport.requests.size)
+
+        foreground = true
+        traffic.onPlaybackStarted(VID, 45)
+        advanceUntilIdle()
+        assertEquals(
+            "回前台后的起播 + 标记对 + 滚动（进页那条已被前台闸丢弃）",
+            listOf("report", "history-update", "progress-upload", "report", "report", "report"),
+            transport.requests.map { kind(it.url) },
+        )
     }
 
     /** settings 的形状最特殊：单字节 0x00 的 body、不 gzip、多一个 x-neptune 头。 */
@@ -340,4 +576,11 @@ class CompanionTrafficTest {
         assertEquals("十二条都失败也要各记一条事件", 12, record.events.count { it.first == "portrait.failed" })
         assertEquals(0, record.events.count { it.first == "portrait.sent" })
     }
+
+    private companion object {
+        const val SERIES = "7696852099853716505"
+        const val VID = "7696872718448217113"
+        const val VID_2 = "7696872718448217999"
+    }
 }
+

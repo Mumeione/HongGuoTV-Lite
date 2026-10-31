@@ -436,6 +436,27 @@ class ContentRepository(
         portraits?.onBackground()
     }
 
+    // ---------- 播放期上报（播放状态机 → 画像的数据桥） ----------
+
+    /**
+     * 进了播放页、取流请求就要发出。换集也走这里：同一播放会话沿用 uuid，
+     * 画像侧只更新"现在看的是哪一集"。[vid] 是集标识，[vidIndex]/[seasonIndex]
+     * 用于起播标记的 update_datas/books；协议组装全在 data 层。
+     */
+    fun onPlaybackPageEntered(seriesId: String, vid: String, vidIndex: Int, seasonIndex: Int) {
+        portraits?.onPlaybackPageEntered(seriesId, vid, vidIndex, seasonIndex)
+    }
+
+    /** 起播成功（首帧）：[episodeDurationSec] 是引擎给的集时长秒，拿不到传 0。 */
+    fun onPlaybackStarted(vid: String, episodeDurationSec: Int) {
+        portraits?.onPlaybackStarted(vid, episodeDurationSec)
+    }
+
+    /** 停播（退后台/离开播放页）：播放期上报停手。 */
+    fun onPlaybackStopped() {
+        portraits?.onPlaybackStopped()
+    }
+
     /** 本进程的真实搜索词（最新在尾，去重，上限 [SEARCH_HISTORY_MAX]）。 */
     private val searchTerms = ArrayDeque<String>()
 
