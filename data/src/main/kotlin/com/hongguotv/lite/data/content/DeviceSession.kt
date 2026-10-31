@@ -37,6 +37,11 @@ data class DeviceSnapshot(
     val renewedAt: Long = 0,
     /** 注册时用的 cdid：之后每个请求的 query 都要带同一个值（官方就是同一个）。 */
     val cdid: String = "",
+    /**
+     * 注册响应下发的设备证明 token（klink_egdi）：之后每个签名请求的公共 query 末尾
+     * 都带它。响应缺失时为空串——设备照常可用，只是 query 不带这一项（不阻塞播放）。
+     */
+    val klinkEgdi: String = "",
 )
 
 /**
@@ -88,6 +93,13 @@ class DeviceSession(
     @Volatile
     private var current: DeviceSnapshot? = load()
 
+    /**
+     * 升级挂起：load 读到旧 schema（2，缺 klink_egdi）时置位——ensure 先补一次注册，
+     * 失败就回落旧档案（schema 3 但响应缺字段的档案不算"待升级"，避免每次启动都重注册）。
+     */
+    @Volatile
+    private var upgradePending = false
+
     /** 上次注册失败的现场：失败后 60 秒内不再发请求，避免每个内容请求都重注册一遍。 */
     @Volatile
     private var failureAt = 0L
@@ -98,11 +110,28 @@ class DeviceSession(
     override fun snapshot(): DeviceSnapshot? = current
 
     override suspend fun ensure(): DeviceSnapshot {
-        current?.let { return it }
+        current?.takeIf { !upgradePending }?.let { return it }
         blocked()?.let { throw it }
         return mutex.withLock {
-            current ?: run {
-                blocked()?.let { throw it }
+            current?.takeIf { !upgradePending }?.let { return it }
+            blocked()?.let { throw it }
+            val pending = current
+            if (pending != null) {
+                // 旧 schema（2）档案补 klink：同机型换一份新身份，失败就回退旧档案继续用
+                // （spec 口径：重注册失败不阻塞播放，旧身份不带 klink 仍是合法设备）
+                upgradePending = false
+                try {
+                    registerOnce(DeviceProfile.indexOf(pending.profile), renewed = false)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    diagnostics.event(
+                        "device.klink_upgrade_failed",
+                        mapOf("error" to error.javaClass.simpleName),
+                    )
+                    pending
+                }
+            } else {
                 register(nextProfileIndex = 0, renewed = false)
             }
         }
@@ -194,6 +223,10 @@ class DeviceSession(
         val response = http.response(request)
         val registered = DeviceRegister.parse(response.body, response.setCookies)
             ?: throw UpstreamError.Device("rejected")
+        if (registered.klinkEgdi.isBlank()) {
+            // 负例留痕：档案可以不带 klink 继续用，但要知道"这份档案不全"
+            diagnostics.event("device.klink_missing", emptyMap())
+        }
         val snapshot = DeviceSnapshot(
             identity = DeviceIdentity(registered.deviceId, registered.installId),
             profile = profile,
@@ -201,6 +234,7 @@ class DeviceSession(
             registeredAt = if (renewed) current?.registeredAt ?: now else now,
             renewedAt = if (renewed) now else current?.renewedAt ?: 0L,
             cdid = cdid,
+            klinkEgdi = registered.klinkEgdi,
         )
         persist(snapshot)
         diagnostics.event(
@@ -232,7 +266,11 @@ class DeviceSession(
 
     private fun load(): DeviceSnapshot? {
         val raw = store.all()[KEY_REGISTRATION] as? String ?: return null
-        return decode(raw)
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val snapshot = decode(json) ?: return null
+        // schema 2 = klink_egdi 定案前的档案：能用，但要升级补全（ensure 里重注册一次）
+        if (json.optInt("schema", 0) < SCHEMA) upgradePending = true
+        return snapshot
     }
 
     private fun encode(snapshot: DeviceSnapshot): String = JSONObject().apply {
@@ -242,6 +280,8 @@ class DeviceSession(
         put("registered_at", snapshot.registeredAt)
         put("renewed_at", snapshot.renewedAt)
         put("cdid", snapshot.cdid)
+        // 不落空串：旧档案升级（schema 2→3）靠的是版本号，不是空字段
+        if (snapshot.klinkEgdi.isNotBlank()) put("klink_egdi", snapshot.klinkEgdi)
         put(
             "cookies",
             JSONObject().apply { snapshot.cookies.forEach { (name, value) -> put(name, value) } },
@@ -263,10 +303,11 @@ class DeviceSession(
         })
     }.toString()
 
-    private fun decode(raw: String): DeviceSnapshot? {
-        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-        // 旧结构直接当未注册（迁移规则见 PROTOCOL.md「设备身份」）
-        if (json.optInt("schema", 0) != SCHEMA) return null
+    private fun decode(json: JSONObject): DeviceSnapshot? {
+        // 只有"比当前新"的 schema 才当未注册：本程序读不懂的新结构，硬解析只会
+        // 拿到半份档案（缺字段的默认值会伪装成真身份）。旧 schema 在 load() 里
+        // 标记升级，身份照常可用——旧机器仍是合法设备
+        if (json.optInt("schema", 0) > SCHEMA) return null
         return runCatching {
             val p = json.getJSONObject("profile")
             val profile = DeviceProfile(
@@ -294,6 +335,7 @@ class DeviceSession(
                 registeredAt = json.optLong("registered_at", 0L),
                 renewedAt = json.optLong("renewed_at", 0L),
                 cdid = json.optString("cdid", ""),
+                klinkEgdi = json.optString("klink_egdi", ""),
             )
         }.getOrNull()
     }
@@ -302,8 +344,12 @@ class DeviceSession(
         /** 注册结果在本地库里的键。改名 = 已装机的用户全部重新注册一遍，不要动。 */
         const val KEY_REGISTRATION = "device-registration"
 
-        /** 落盘结构版本。2 = GP 渠道口径；升级规则见 PROTOCOL.md「设备身份」。 */
-        private const val SCHEMA = 2
+        /**
+         * 落盘结构版本。2 = GP 渠道口径；3 = 档案补 klink_egdi（2026-10-30 定案）。
+         * 旧 schema 不整份丢弃：身份照常可用，ensure 时静默重注册一次补全，
+         * 失败回退旧档案继续用——升级不能把一台能用的设备变成不能用的。
+         */
+        private const val SCHEMA = 3
 
         /** 风控换新的冷却：比"重试"慢得多，比"永远不换"快得多。 */
         const val RENEW_COOLDOWN_MS = 12 * 60 * 60 * 1000L

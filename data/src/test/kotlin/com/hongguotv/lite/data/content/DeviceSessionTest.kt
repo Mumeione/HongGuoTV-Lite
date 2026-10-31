@@ -1,5 +1,6 @@
 package com.hongguotv.lite.data.content
 
+import com.hongguotv.core.port.DiagnosticsPort
 import com.hongguotv.core.port.UpstreamError
 import com.hongguotv.core.protocol.DeviceIdentity
 import com.hongguotv.core.protocol.DeviceProfile
@@ -57,6 +58,14 @@ class DeviceSessionTest {
         transport: HttpTransport,
         clock: () -> Long = { 1_000_000L },
     ): DeviceSession = DeviceSession(store, transport, clock = clock)
+
+    private class Recording : DiagnosticsPort {
+        val events = mutableListOf<Pair<String, Map<String, Any?>>>()
+        override fun stage(stage: DiagnosticsPort.Stage, ok: Boolean, detail: String) = Unit
+        override fun event(name: String, fields: Map<String, Any?>) {
+            events += name to fields
+        }
+    }
 
     @Test
     fun `first ensure registers once and writes the identity to disk`() = runTest {
@@ -276,7 +285,7 @@ class DeviceSessionTest {
         session(store, RegisterTransport()).ensure()
         val raw = JSONObject(store.all()[DeviceSession.KEY_REGISTRATION] as String)
         assertEquals("4175314086266699", raw.getString("device_id"))
-        assertEquals("落盘带结构版本，升级迁移靠它", 2, raw.getInt("schema"))
+        assertEquals("落盘带结构版本，升级迁移靠它", 3, raw.getInt("schema"))
         assertEquals("SM-T580", raw.getJSONObject("profile").getString("model"))
         assertEquals("8.1.0", raw.getJSONObject("profile").getString("os_version"))
         // 身份与档案是一起存的：只存 id 会让下次启动用错机型
@@ -314,9 +323,11 @@ class DeviceSessionTest {
         val transport = RegisterTransport()
         val devices = session(store, transport)
 
-        assertNull("旧口径的身份不该继续用", devices.snapshot())
-        devices.ensure()
+        // 无 schema 的残档也算"待升级"：旧身份可回退，但 ensure 会先补一次注册
+        assertEquals("4175314086266699", devices.snapshot()?.identity?.deviceId)
+        val upgraded = devices.ensure()
         assertEquals("只重注册一次", 1, transport.calls)
+        assertEquals("4175314086266699", upgraded.identity.deviceId)
     }
 
     @Test
@@ -333,6 +344,88 @@ class DeviceSessionTest {
         val devices = session(store, RegisterTransport())
         assertNull(devices.snapshot())
         assertEquals(DeviceIdentity("4175314086266699", "4175314086270795"), devices.ensure().identity)
+    }
+
+    @Test
+    fun `register response klink_egdi lands in the snapshot and on disk`() = runTest {
+        val store = ValidatingMemoryStore()
+        val transport = RegisterTransport(bodyFor = {
+            """{"device_id":4175314086266699,"install_id":4175314086270795,"new_user":1,"klink_egdi":"AAIA3lXaWjiDsN9MoLh6aFo6","device_token":"AAA3OP7X"}"""
+        })
+        val devices = session(store, transport)
+
+        val snapshot = devices.ensure()
+        assertEquals("AAIA3lXaWjiDsN9MoLh6aFo6", snapshot.klinkEgdi)
+
+        val stored = JSONObject(store.all()[DeviceSession.KEY_REGISTRATION] as String)
+        assertEquals("落盘结构升级到 schema 3", 3, stored.getInt("schema"))
+        assertEquals("AAIA3lXaWjiDsN9MoLh6aFo6", stored.getString("klink_egdi"))
+    }
+
+    @Test
+    fun `a schema-2 snapshot from before klink is re-registered once`() = runTest {
+        val store = ValidatingMemoryStore(
+            mapOf(
+                DeviceSession.KEY_REGISTRATION to schema2Snapshot("4175314086266699", "4175314086270795"),
+            ),
+        )
+        val transport = RegisterTransport(bodyFor = {
+            """{"device_id":5175314086266699,"install_id":5175314086270795,"new_user":1,"klink_egdi":"AAKIZb6omN7ncDq0"}"""
+        })
+        val devices = session(store, transport)
+
+        // 旧档案仍然可用（不阻塞播放），只是缺 klink
+        assertEquals("4175314086266699", devices.snapshot()?.identity?.deviceId)
+        val snapshot = devices.ensure()
+        assertEquals("升级重注册恰好一次", 1, transport.calls)
+        assertEquals("5175314086266699", snapshot.identity.deviceId)
+        assertEquals("AAKIZb6omN7ncDq0", snapshot.klinkEgdi)
+    }
+
+    @Test
+    fun `a failed upgrade re-register falls back to the old snapshot`() = runTest {
+        val store = ValidatingMemoryStore(
+            mapOf(
+                DeviceSession.KEY_REGISTRATION to schema2Snapshot("4175314086266699", "4175314086270795"),
+            ),
+        )
+        // 平台拒绝注册（device_id=0）：升级失败
+        val transport = RegisterTransport(bodyFor = { """{"device_id":0,"install_id":0}""" })
+        val devices = session(store, transport)
+
+        val snapshot = devices.ensure()
+        assertEquals("旧档案回退继续用，不阻塞播放", "4175314086266699", snapshot.identity.deviceId)
+        assertEquals("", snapshot.klinkEgdi)
+        assertEquals("只尝试了一次升级", 1, transport.calls)
+
+        devices.ensure()
+        assertEquals("同一进程内不再反复尝试", 1, transport.calls)
+    }
+
+    private fun schema2Snapshot(deviceId: String, installId: String): String = JSONObject()
+        .put("schema", 2)
+        .put("device_id", deviceId)
+        .put("install_id", installId)
+        .put("cdid", "old-cdid")
+        .put("profile", JSONObject().put("model", "SM-T580").put("brand", "samsung")
+            .put("manufacturer", "samsung").put("os_version", "8.1.0").put("os_api", 27)
+            .put("build_id", "M1AJQ.T580XXU4CTK1").put("resolution", "1920x1200")
+            .put("dpi", 240).put("rom", "x").put("rom_version", "y"))
+        .toString()
+
+    @Test
+    fun `a response without klink_egdi still yields a usable snapshot`() = runTest {
+        val record = Recording()
+        val transport = RegisterTransport() // 默认响应没有 klink_egdi
+        val devices = DeviceSession(ValidatingMemoryStore(), transport, diagnostics = record)
+
+        val snapshot = devices.ensure()
+        assertEquals("", snapshot.klinkEgdi)
+        assertNotNull("设备仍然可用", snapshot.identity)
+        assertTrue(
+            "缺 klink 要留诊断：${record.events}",
+            record.events.any { it.first == "device.klink_missing" },
+        )
     }
 
     @Test

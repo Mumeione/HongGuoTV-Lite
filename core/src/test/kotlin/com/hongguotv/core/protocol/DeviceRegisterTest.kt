@@ -3,6 +3,7 @@ package com.hongguotv.core.protocol
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -152,5 +153,30 @@ class DeviceRegisterTest {
         assertEquals("cn-gd", registered?.cookies?.get("store-region"))
         assertEquals("4175314086270795", registered?.cookies?.get("install_id"))
         assertEquals("1\$1c2213245b92", registered?.cookies?.get("ttreq"))
+    }
+
+    @Test
+    fun `parse picks up the klink_egdi device token`() {
+        // 真实响应形状（GP 取证 record 628，脱敏 fixture）：klink_egdi 与 device_token 同级下发
+        val raw = javaClass.classLoader
+            ?.getResourceAsStream("protocol/device-register-response.json")
+            ?.bufferedReader()?.readText()
+        assertNotNull("fixture 必须在测试资源里", raw)
+        val registered = DeviceRegister.parse(raw!!)
+        assertEquals("AAIA0kR7QmFxTnVpWm9oUGxhYzFITk9aRHQxdldtQmVseHNtdjJCd1dBQVU0YldpdXNMNV", registered?.klinkEgdi)
+        assertEquals("4175314086266699", registered?.deviceId)
+        assertEquals(true, registered?.newUser)
+    }
+
+    /** 负例同样来自脱敏的真实形状（官方老安装的响应就没有这个字段）。 */
+    @Test
+    fun `parse tolerates a response without klink_egdi`() {
+        val raw = javaClass.classLoader
+            ?.getResourceAsStream("protocol/device-register-response-no-klink.json")
+            ?.bufferedReader()?.readText()
+        assertNotNull("负例 fixture 必须在测试资源里", raw)
+        val registered = DeviceRegister.parse(raw!!)
+        assertEquals("", registered?.klinkEgdi)
+        assertEquals("4175314086266699", registered?.deviceId)
     }
 }

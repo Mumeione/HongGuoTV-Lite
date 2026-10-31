@@ -51,6 +51,30 @@ class SignerDeviceTest {
         assertFalse(signed.headers.containsKey("Cookie"))
     }
 
+    /** GP 取证 record 628 定案：klink_egdi 由注册响应下发，之后每个请求的 query 都带，居于公共块末尾。 */
+    @Test
+    fun `query carries klink_egdi at the tail of the device block`() {
+        val signed = FullSuiteSigner(
+            identity,
+            DeviceProfile.DEFAULT,
+            klinkEgdi = "AAIA3lXaWjiDsN9MoLh6aFo6",
+        ).sign(Endpoints["detail"], mapOf("seriesId" to "7"))
+        val query = signed.url.substringAfter('?')
+        assertTrue("应有 klink_egdi：$query", query.contains("klink_egdi=AAIA3lXaWjiDsN9MoLh6aFo6"))
+        val deviceBlockTail = query.indexOf("current_volume=30")
+        val klinkAt = query.indexOf("klink_egdi=")
+        assertTrue(
+            "klink 应在公共设备块收尾（current_volume 之后）：$query",
+            deviceBlockTail in 0 until klinkAt,
+        )
+    }
+
+    @Test
+    fun `query omits klink_egdi when the snapshot has none`() {
+        val signed = FullSuiteSigner(identity, DeviceProfile.DEFAULT).sign(Endpoints["detail"], mapOf("seriesId" to "7"))
+        assertFalse("旧档案没有 klink 就不带空参数", signed.url.contains("klink_egdi"))
+    }
+
     /** 版本换了 x-medusa 必须跟着换：它读的是设备档案，不是另一份常量。 */
     @Test
     fun medusaFollowsTheProfileVersion() {

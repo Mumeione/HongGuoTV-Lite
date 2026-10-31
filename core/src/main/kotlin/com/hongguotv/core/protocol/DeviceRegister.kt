@@ -74,6 +74,13 @@ object DeviceRegister {
         val deviceId: String,
         val installId: String,
         val deviceToken: String = "",
+        /**
+         * 设备证明 token（2026-10-30 GP 包取证，注册响应样本 record 628）：与 device_token
+         * 同级在注册响应里下发，本安装内所有后续请求的公共 query 都原值携带。
+         * 响应缺失时为空串——设备仍然可用，只是 query 里不带这一项
+         * （与官方"老设备"形态一致，不阻塞播放）。
+         */
+        val klinkEgdi: String = "",
         /** `new_user=1` 表示平台这次新建了一台设备。 */
         val newUser: Boolean = false,
         /** `Set-Cookie` 里可直接回写的那几项（`install_id` / `ttreq` / `store-region` …）。 */
@@ -227,6 +234,7 @@ object DeviceRegister {
             deviceId = device,
             installId = install,
             deviceToken = json.optString("device_token", ""),
+            klinkEgdi = json.optString("klink_egdi", ""),
             newUser = json.optInt("new_user", 0) == 1,
             cookies = cookies,
         )

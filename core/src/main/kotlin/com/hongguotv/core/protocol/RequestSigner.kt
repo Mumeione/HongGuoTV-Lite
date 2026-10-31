@@ -39,9 +39,12 @@ private fun Endpoint.mergedQuery(
     identity: DeviceIdentity,
     profile: DeviceProfile = DeviceProfile.DEFAULT,
     cdid: String = "",
+    klinkEgdi: String = "",
 ): LinkedHashMap<String, String> {
     val merged = LinkedHashMap<String, String>()
-    if (queryProfile == QueryProfile.DEVICE) merged.putAll(VendorConstants.device(identity, profile, cdid))
+    if (queryProfile == QueryProfile.DEVICE) {
+        merged.putAll(VendorConstants.device(identity, profile, cdid, klinkEgdi))
+    }
     resolvedQuery(values).forEach { (key, value) -> merged[key] = value }
     return merged
 }
@@ -53,6 +56,8 @@ class FullSuiteSigner internal constructor(
     private val profile: DeviceProfile = DeviceProfile.DEFAULT,
     /** 注册时用的 cdid：query 与注册 body 必须同值。 */
     private val cdid: String = "",
+    /** 注册响应下发的设备证明 token；空 = 档案里没有，query 不带这一项。 */
+    private val klinkEgdi: String = "",
 ) : RequestSigner {
 
     constructor(
@@ -60,7 +65,8 @@ class FullSuiteSigner internal constructor(
         profile: DeviceProfile = DeviceProfile.DEFAULT,
         cookies: Map<String, String> = emptyMap(),
         cdid: String = "",
-    ) : this(Signer(identity = identity, profile = profile, cookies = cookies), identity, profile, cdid)
+        klinkEgdi: String = "",
+    ) : this(Signer(identity = identity, profile = profile, cookies = cookies), identity, profile, cdid, klinkEgdi)
 
     override val kind = SignerKind.FULL
 
@@ -85,7 +91,11 @@ class FullSuiteSigner internal constructor(
             "端点 ${endpoint.id} 是 GET，不接受 body"
         }
         val sent = raw?.let { if (endpoint.gzipBody) gzipBytes(it) else it }
-        val request = crypto.sign(endpoint.url(values), endpoint.mergedQuery(values, identity, profile, cdid), sent)
+        val request = crypto.sign(
+            endpoint.url(values),
+            endpoint.mergedQuery(values, identity, profile, cdid, klinkEgdi),
+            sent,
+        )
         // 端点自带头先铺底，签名器算出来的头覆盖同名项：端点可以把头写错，但不能改签名
         val headers = linkedMapOf<String, String>().apply {
             putAll(endpoint.headers)

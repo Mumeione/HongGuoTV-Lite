@@ -123,7 +123,13 @@ class ContentRepository(
         applied = snapshot
         signers = SignerRegistry(
             listOf(
-                FullSuiteSigner(snapshot.identity, snapshot.profile, snapshot.cookies, snapshot.cdid),
+                FullSuiteSigner(
+                    snapshot.identity,
+                    snapshot.profile,
+                    snapshot.cookies,
+                    snapshot.cdid,
+                    snapshot.klinkEgdi,
+                ),
                 PlainSigner(snapshot.profile),
             ),
         )
