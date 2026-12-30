@@ -22,9 +22,10 @@ class FullSuiteSigningTest {
         val body = """{"series_id":"123"}""".toByteArray()
         val headers = signer().sign("https://example.com/api", mapOf("q" to "测试"), body).headers
 
-        listOf("x-gorgon", "x-helios", "x-medusa", "x-ladon", "x-argus", "x-tt-dt").forEach {
+        listOf("x-gorgon", "x-helios", "x-medusa", "x-ladon", "x-argus", "lc", "passport-sdk-version").forEach {
             assertTrue("完整套件缺少 $it", headers.containsKey(it))
         }
+        assertFalse("官方 GP 不发 x-tt-dt（record 885/945），空头也别带", headers.containsKey("x-tt-dt"))
         assertTrue("带 body 必须声明 Content-Type", headers.containsKey("Content-Type"))
         assertEquals("x-khronos 必须是秒", (now / 1000).toString(), headers["x-khronos"])
         assertEquals("x-ss-stub 必须是大写 MD5", digest("MD5", body).hex().uppercase(), headers["x-ss-stub"])

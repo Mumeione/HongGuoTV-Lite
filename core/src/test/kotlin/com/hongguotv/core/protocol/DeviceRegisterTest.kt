@@ -74,12 +74,12 @@ class DeviceRegisterTest {
     @Test
     fun `header describes a wifi tablet with a matching api level`() {
         val header = JSONObject(DeviceRegister.bodyJson(DeviceProfile.DEFAULT, now = 1L)).getJSONObject("header")
-        assertEquals("SM-T580", header.getString("device_model"))
-        assertEquals("samsung", header.getString("device_brand"))
+        assertEquals(DeviceProfile.DEFAULT.model, header.getString("device_model"))
+        assertEquals(DeviceProfile.DEFAULT.brand, header.getString("device_brand"))
         // 必须是字符串：写成数字服务端直接回 device_id=0
         assertTrue(header.get("os_version") is String)
-        assertEquals("8.1.0", header.getString("os_version"))
-        assertEquals(27, header.getInt("os_api"))
+        assertEquals(DeviceProfile.DEFAULT.osVersion, header.getString("os_version"))
+        assertEquals(DeviceProfile.DEFAULT.osApi, header.getInt("os_api"))
         assertEquals("wifi", header.getString("access"))
         // 电视/平板没有蜂窝信息
         assertFalse(header.has("carrier"))

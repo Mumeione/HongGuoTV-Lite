@@ -13,7 +13,7 @@ class SignerDeviceTest {
 
     @Test
     fun `query carries the registered tablet profile`() {
-        val profile = DeviceProfile.of(1) // Lenovo TB-X304F / Android 7.1.1
+        val profile = DeviceProfile.of(2) // Lenovo TB-X304F / Android 7.1.1
         val signed = FullSuiteSigner(identity, profile).sign(Endpoints["detail"], mapOf("seriesId" to "7"))
         val query = signed.url.substringAfter('?')
         assertTrue("机型：$query", query.contains("device_type=Lenovo%20TB-X304F"))
@@ -27,7 +27,7 @@ class SignerDeviceTest {
 
     @Test
     fun `user agent follows the profile instead of the old phone constant`() {
-        val signed = FullSuiteSigner(identity, DeviceProfile.of(2)).sign(Endpoints["detail"], mapOf("seriesId" to "7"))
+        val signed = FullSuiteSigner(identity, DeviceProfile.of(1)).sign(Endpoints["detail"], mapOf("seriesId" to "7"))
         val ua = signed.headers.getValue("User-Agent")
         assertTrue(ua, ua.contains("BAH-W09"))
         assertTrue(ua, ua.contains("Android 7.0"))

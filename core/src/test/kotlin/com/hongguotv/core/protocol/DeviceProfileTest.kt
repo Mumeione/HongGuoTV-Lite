@@ -10,7 +10,7 @@ class DeviceProfileTest {
 
     @Test
     fun `every preset pairs the android version with its sdk level`() {
-        val expected = mapOf("8.1.0" to 27, "7.1.1" to 25, "7.0" to 24)
+        val expected = mapOf("7.0" to 24, "7.1.1" to 25, "8.0.0" to 26, "8.1.0" to 27)
         DeviceProfile.TABLETS.forEach { profile ->
             assertEquals("${profile.model} 的 os_version/os_api 必须成对", expected[profile.osVersion], profile.osApi)
             assertTrue("档案必须是 WiFi 平板（API 23+）：${profile.model}", profile.osApi >= 23)
@@ -28,7 +28,7 @@ class DeviceProfileTest {
 
     @Test
     fun `signing resolution uses the star form`() {
-        assertEquals("1920*1200", DeviceProfile.DEFAULT.signingResolution)
+        assertEquals(DeviceProfile.DEFAULT.resolution.replace('x', '*'), DeviceProfile.DEFAULT.signingResolution)
     }
 
     @Test

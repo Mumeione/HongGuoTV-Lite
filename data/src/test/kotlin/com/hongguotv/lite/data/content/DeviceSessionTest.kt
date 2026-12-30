@@ -286,8 +286,8 @@ class DeviceSessionTest {
         val raw = JSONObject(store.all()[DeviceSession.KEY_REGISTRATION] as String)
         assertEquals("4175314086266699", raw.getString("device_id"))
         assertEquals("落盘带结构版本，升级迁移靠它", 3, raw.getInt("schema"))
-        assertEquals("SM-T580", raw.getJSONObject("profile").getString("model"))
-        assertEquals("8.1.0", raw.getJSONObject("profile").getString("os_version"))
+        assertEquals(DeviceProfile.DEFAULT.model, raw.getJSONObject("profile").getString("model"))
+        assertEquals(DeviceProfile.DEFAULT.osVersion, raw.getJSONObject("profile").getString("os_version"))
         // 身份与档案是一起存的：只存 id 会让下次启动用错机型
         assertEquals(DeviceProfile.DEFAULT.osApi, raw.getJSONObject("profile").getInt("os_api"))
     }

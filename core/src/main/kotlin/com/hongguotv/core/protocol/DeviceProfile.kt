@@ -45,6 +45,11 @@ data class DeviceProfile(
     /** 应用版本名，与 [versionCode] 成对（7.4.3.32 / 74332）。 */
     val appVersion: String = "7.4.3.32",
     val versionCode: Int = 74332,
+    /** 签名 query 的 `language` 与 UA 的地区段口径（官方包跟随系统语言）。 */
+    val language: String = "zh",
+    val uaLocale: String = "zh_CN",
+    /** `dragon_device_type`：平板 pad / 手机 phone（决定 `is_android_pad_screen`）。 */
+    val dragonDeviceType: String = "pad",
 ) {
     init {
         require(model.isNotBlank()) { "机型不能为空" }
@@ -56,45 +61,61 @@ data class DeviceProfile(
         require(versionCode > 0) { "版本号必须为正：$versionCode" }
     }
 
-    /** `dragon_device_type`：平板固定 pad（手机档案是 phone）。 */
-    val dragonDeviceType: String get() = "pad"
-
     /** 签名 query 里的分辨率写法（`*` 而不是 `x`）。 */
     val signingResolution: String get() = resolution.replace('x', '*')
 
     /** 签名请求的 UA（内容端点 / 取流 / 配套画像共用）。 */
     val userAgent: String
-        get() = "$packageName/$versionCode (Linux; U; Android $osVersion; zh_CN; $model; Build/$buildId;tt-ok/3.12.13.20)"
+        get() = "$packageName/$versionCode (Linux; U; Android $osVersion; $uaLocale; $model; Build/$buildId;tt-ok/3.12.13.20)"
 
     /** 注册请求的 UA：协议、机型与版本号必须与签名那份同源，只有 Cronet 段不同。 */
     val registrationUserAgent: String
-        get() = "$packageName/$versionCode (Linux; U; Android $osVersion; zh_CN; $model; Build/$buildId; " +
+        get() = "$packageName/$versionCode (Linux; U; Android $osVersion; $uaLocale; $model; Build/$buildId; " +
             "Cronet/TTNetVersion:7b7e7290-2026-03-03)"
 
     companion object {
         /**
-         * 备用档案（按"旧 → 更旧"排列）。风控换新时轮换到下一条；
+         * 备用档案（按 API 低 → 高排列）。风控换新时轮换到下一条；
          * 注册与签名用的都是同一份，不要在一台设备上混用。
+         *
+         * 2026-10-31 晚退役 SM-T580（三星 Tab A 10.1，原默认）：当天该档案注册的多个新身份
+         * 首发 `player/v1` 连续 200 空体（15:3x/17:05 两次成功、16:23/16:49/17:39/19:33 四次
+         * 被拦，换 IP 与新身份均无效），怀疑指纹级聚类标记——整条撤下，暂不再发。
          */
         val TABLETS: List<DeviceProfile> = listOf(
-            // 三星 Galaxy Tab A 10.1（2016）：Android 8.1 / API 27
+            // 华硕 ZenPad 3S 10（Z500M，2017）：Android 7.0 / API 24 —— 2026-10-31 起的新默认，
+            // 从未向服务端发过
             DeviceProfile(
-                model = "SM-T580",
-                brand = "samsung",
-                manufacturer = "samsung",
-                osVersion = "8.1.0",
-                osApi = 27,
-                buildId = "M1AJQ.T580XXU4CTK1",
-                resolution = "1920x1200",
-                dpi = 240,
-                rom = "M1AJQ.T580XXU4CTK1",
-                romVersion = "T580XXU4CTK1 release-keys",
-                displayDensity = "hdpi",
+                model = "Z500M",
+                brand = "asus",
+                manufacturer = "asus",
+                osVersion = "7.0",
+                osApi = 24,
+                buildId = "NRD90M",
+                resolution = "2048x1536",
+                dpi = 264,
+                rom = "NRD90M",
+                romVersion = "Z500M_NRD90M release-keys",
+                displayDensity = "xhdpi",
+            ),
+            // 华为 MediaPad T3 10（2017）：Android 7.0 / API 24
+            DeviceProfile(
+                model = "BAH-W09",
+                brand = "huawei",
+                manufacturer = "HUAWEI",
+                osVersion = "7.0",
+                osApi = 24,
+                buildId = "BAH-W09C00B260",
+                resolution = "1280x800",
+                dpi = 213,
+                rom = "BAH-W09C00B260",
+                romVersion = "BAH-W09 release-keys",
+                displayDensity = "tvdpi",
             ),
             // 联想 Tab 4 10（2017）：Android 7.1.1 / API 25
             DeviceProfile(
                 model = "Lenovo TB-X304F",
-                brand = "Lenovo",
+                brand = "lenovo",
                 manufacturer = "LENOVO",
                 osVersion = "7.1.1",
                 osApi = 25,
@@ -105,19 +126,33 @@ data class DeviceProfile(
                 romVersion = "TB-X304F_ROW release-keys",
                 displayDensity = "tvdpi",
             ),
-            // 华为 MediaPad T3 10（2017）：Android 7.0 / API 24
+            // 华为 MediaPad T5 10（2018）：Android 8.0 / API 26
             DeviceProfile(
-                model = "BAH-W09",
-                brand = "HUAWEI",
+                model = "AGS2-W09",
+                brand = "huawei",
                 manufacturer = "HUAWEI",
-                osVersion = "7.0",
-                osApi = 24,
-                buildId = "BAH-W09C00B260",
-                resolution = "1280x800",
-                dpi = 213,
-                rom = "BAH-W09C00B260",
-                romVersion = "BAH-W09 release-keys",
-                displayDensity = "tvdpi",
+                osVersion = "8.0.0",
+                osApi = 26,
+                buildId = "AGS2-W09C100B156",
+                resolution = "1920x1200",
+                dpi = 240,
+                rom = "AGS2-W09C100B156",
+                romVersion = "AGS2-W09 release-keys",
+                displayDensity = "hdpi",
+            ),
+            // 小米平板 4（2018）：Android 8.1 / API 27
+            DeviceProfile(
+                model = "M1806D0WE",
+                brand = "xiaomi",
+                manufacturer = "Xiaomi",
+                osVersion = "8.1.0",
+                osApi = 27,
+                buildId = "OPM1.171019.026",
+                resolution = "1920x1200",
+                dpi = 320,
+                rom = "OPM1.171019.026",
+                romVersion = "M1806D0WE release-keys",
+                displayDensity = "xhdpi",
             ),
         )
 

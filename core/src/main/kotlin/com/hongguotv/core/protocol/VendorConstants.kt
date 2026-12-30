@@ -41,7 +41,7 @@ internal object VendorConstants {
         "ssmix" to "a",
         "device_type" to profile.model,
         "device_brand" to profile.brand,
-        "language" to "zh",
+        "language" to profile.language,
         "os_api" to profile.osApi.toString(),
         "os_version" to profile.osVersion,
         "manifest_version_code" to profile.versionCode.toString(),
@@ -55,7 +55,7 @@ internal object VendorConstants {
         "har_status" to "0",
         "need_personal_recommend" to "1",
         "player_so_load" to "1",
-        "is_android_pad_screen" to "1",
+        "is_android_pad_screen" to if (profile.dragonDeviceType == "pad") "1" else "0",
         // 遥测类：官方每请求实时变化，我们按 spec 用固定值把形状填满
         "cdid" to cdid.ifEmpty { CDID },
         "normal_session_cnt_in_day" to "1",

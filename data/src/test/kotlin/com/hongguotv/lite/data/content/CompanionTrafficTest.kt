@@ -161,7 +161,7 @@ class CompanionTrafficTest {
         reports.forEach { request ->
             val body = reportBody(request)
             assertEquals("googleplay", body.getString("channel"))
-            assertEquals("SM-T580", body.getString("device_type"))
+            assertEquals(DeviceProfile.DEFAULT.model, body.getString("device_type"))
             assertEquals("74332", body.getString("version_code"))
             assertEquals("test-cdid", body.getString("time_check"))
             assertTrue(
