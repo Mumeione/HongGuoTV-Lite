@@ -54,7 +54,7 @@ class LiteActivity : Activity(), Navigator {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         immersive()
-        graph = AppGraph(this, this, isForeground = { foreground })
+        graph = AppGraph(this, this)
         // 低内存杀进程后的状态恢复：必须在 view() 搭首屏之前，
         // 恢复的 tab / 光标记忆才能成为首屏的初始值
         graph.catalog.restoreState(savedInstanceState?.getBundle(STATE_CATALOG))
@@ -258,8 +258,6 @@ class LiteActivity : Activity(), Navigator {
         foreground = true
         // 恢复心跳（定时停止、等联网重试）。**不自动续播**：用户回来自己按一下。
         graph.player.resume()
-        // 画像前台会话：热启动也要有（首启的会话由 AppGraph init 开，这里是 no-op）
-        if (::graph.isInitialized) graph.onHostResumed()
     }
 
     override fun onPause() {
@@ -268,8 +266,6 @@ class LiteActivity : Activity(), Navigator {
         super.onPause()
         // 退到后台：暂停 + 保存进度。画面与位置保留，回前台还是原位（不在 onStop 释放，见规格）
         graph.player.pause()
-        // 画像收口：一条 ug_session_duration(force)，之后后台不发任何请求
-        if (::graph.isInitialized) graph.onHostPaused()
     }
 
     override fun onTrimMemory(level: Int) {

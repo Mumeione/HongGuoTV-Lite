@@ -26,7 +26,6 @@ import com.hongguotv.lite.data.diagnostics.stageTimedSuspend
 import com.hongguotv.lite.data.http.HttpTransport
 import com.hongguotv.lite.data.internal.evictOldestUntil
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -59,10 +58,6 @@ class ContentRepository(
     private val diagnostics: DiagnosticsPort = SilentDiagnostics,
     /** 时间源。取流缓存的过期判断要走它，单测才能把"5 分钟后"拨快。 */
     private val clock: () -> Long = System::currentTimeMillis,
-    /** 配套画像的宿主作用域。null = 不跑（单测与探针默认），生产由 AppGraph 传主线程作用域。 */
-    private val scope: CoroutineScope? = null,
-    /** 前台判定：后台不新开搜索批（会话批由宿主生命周期驱动，不受此限）。 */
-    private val isForeground: () -> Boolean = { true },
 ) : ContentPort {
 
     /**
@@ -93,30 +88,7 @@ class ContentRepository(
         userAgent = { applied?.profile?.userAgent },
         diagnostics = diagnostics,
         clock = clock,
-        // 握手组只围绕真实 player/v1：画像侧按当前播放目标判断，预取/探针不会触发
-        beforePlayer = { vid -> portraits?.onStreamHandshakeBefore(vid) },
-        afterPlayer = { vid -> portraits?.onStreamHandshakeAfter(vid) },
     )
-
-    /** 配套画像：发出去就丢。没有作用域（单测/探针）时整块不启用。 */
-    private val portraits = scope?.let {
-        CompanionTraffic(
-            http = http,
-            // 走统一的签名入口：五段探针里 SIGN 只有一个打点位置
-            sign = { endpoint, values, body ->
-                diagnostics.stageTimed(DiagnosticsPort.Stage.SIGN, endpoint.id) {
-                    signers.sign(endpoint, values, body)
-                }
-            },
-            scope = it,
-            diagnostics = diagnostics,
-            isForeground = isForeground,
-            clock = clock,
-            // client_report 的信封要设备档案（channel/机型/版本/cdid）；读当前已装的这份，
-            // 不传的话四条打点会在生产里被静默跳过（冷启批退化成 8 条）
-            snapshot = { applied },
-        )
-    }
 
     init {
         // 启动时已有注册结果就先用上：首个请求不必等一次 ensure 的挂起
@@ -197,8 +169,6 @@ class ContentRepository(
     override suspend fun search(keyword: String, filter: ContentFilter, page: Int): SearchResult {
         require(keyword.isNotBlank() && keyword.length <= 80) { "搜索词无效" }
         require(page >= 1) { "页码从 1 起：$page" }
-        // 记录真实搜索词：下次打开搜索页时 plan 的 search_histories 用它（官方同形状）
-        trackSearch(keyword)
         // 官网服务端分页：一页固定 10 条（页面自己也是一页 10 条）。界面按两行 10 张一页翻，
         // 翻页就是换一个 page 参数——不再在客户端拼"整条季线"。
         val signed = sign("siteSearch", mapOf("keyword" to keyword, "page" to page.toString()))
@@ -230,10 +200,6 @@ class ContentRepository(
 
     override suspend fun suggest(keyword: String): List<Suggestion> {
         require(keyword.isNotBlank() && keyword.length <= 80) { "联想词无效" }
-        // 搜索批画像（方案 B）：官方打开搜索页就是 plan + cue 两连发（plan 先，7 组样本里 6 组
-        // 如此；"猜你想搜"与四个热榜的数据都在 plan 响应里）。这里以联想首帧为"打开搜索页"
-        // 的信号，每会话一次。
-        portraits?.onSearchOpened(searchTerms.toList())
         // 联想是输入辅助：网络与解析失败静默降级为空列表，不打断输入。
         // 端点换成官网的联想词接口（免签名、免设备注册），与搜索同一个来源。
         val signed = sign("suggest", mapOf("keyword" to keyword))
@@ -418,60 +384,6 @@ class ContentRepository(
 
     // ---------- 取流 ----------
 
-    /**
-     * 启动画像：由组装层在启动时调一次。
-     *
-     * suspend 是因为它必须先 [DeviceIdentitySource.ensure] 把身份装进签名器——
-     * 构造时的快照可能为空（全新安装），那时 [signers] 只有无签名通道，
-     * 会话批的四个 full 端点全会静默失败。
-     */
-    suspend fun startPortraits() {
-        if (portraits == null) return
-        apply(devices.ensure())
-        portraits.onStartup()
-    }
-
-    /**
-     * 退后台收口：发一条 ug_session_duration(force) 后画像停手，直到下次前台会话。
-     * 由组装层在宿主 `onPause` 时调用（"后台不跑 tick"铁律的配套面）。
-     */
-    fun stopPortraits() {
-        portraits?.onBackground()
-    }
-
-    // ---------- 播放期上报（播放状态机 → 画像的数据桥） ----------
-
-    /**
-     * 进了播放页、取流请求就要发出。换集也走这里：同一播放会话沿用 uuid，
-     * 画像侧只更新"现在看的是哪一集"。[vid] 是集标识，[vidIndex]/[seasonIndex]
-     * 用于起播标记的 update_datas/books；协议组装全在 data 层。
-     */
-    fun onPlaybackPageEntered(seriesId: String, vid: String, vidIndex: Int, seasonIndex: Int) {
-        portraits?.onPlaybackPageEntered(seriesId, vid, vidIndex, seasonIndex)
-    }
-
-    /** 起播成功（首帧）：[episodeDurationSec] 是引擎给的集时长秒，拿不到传 0。 */
-    fun onPlaybackStarted(vid: String, episodeDurationSec: Int) {
-        portraits?.onPlaybackStarted(vid, episodeDurationSec)
-    }
-
-    /** 停播（退后台/离开播放页）：播放期上报停手。 */
-    fun onPlaybackStopped() {
-        portraits?.onPlaybackStopped()
-    }
-
-    /** 本进程的真实搜索词（最新在尾，去重，上限 [SEARCH_HISTORY_MAX]）。 */
-    private val searchTerms = ArrayDeque<String>()
-
-    /** 快照"本次之前的词"再落本次：首搜历史为空数组，重复搜索保留旧词。 */
-    private fun trackSearch(term: String): List<String> = synchronized(searchTerms) {
-        val history = searchTerms.toList()
-        searchTerms.remove(term)
-        searchTerms.addLast(term)
-        while (searchTerms.size > SEARCH_HISTORY_MAX) searchTerms.removeFirst()
-        history
-    }
-
     /** 取流的状态与编排都在 [StreamResolver]；这里只负责"先确保有身份，再交给它"。 */
     override suspend fun stream(vid: String, maxHeight: Int): StreamInfo = withDevice {
         streams.stream(vid, maxHeight)
@@ -481,9 +393,6 @@ class ContentRepository(
     private companion object {
         /** 官网请求最少间隔：补搜多季时限流的实测安全值（旧行为）。 */
         const val SITE_INTERVAL_MS = 400L
-
-        /** 搜索历史进画像的上限：官方 search_histories 也是近几条，不是全量。 */
-        const val SEARCH_HISTORY_MAX = 5
 
         /** 补第 1 季时最多试几个候选：一次进页多三次请求已经是极限，不能为了补一季把页面拖成转圈。 */
         const val MAX_FIRST_SEASON_CANDIDATES = 2

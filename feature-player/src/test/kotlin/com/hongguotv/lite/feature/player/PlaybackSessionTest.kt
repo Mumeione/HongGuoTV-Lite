@@ -158,21 +158,12 @@ class PlaybackSessionTest {
         val saves = mutableListOf<Progress>()
         val notices = mutableListOf<String>()
 
-        /** 播放期上报：进入过的集、起播过的集（vid 与集时长秒）、停播次数。 */
-        val playbackEnters = mutableListOf<Pair<String, Int>>()
-        val playbackStarts = mutableListOf<Pair<String, Int>>()
-        var playbackStops = 0
-
-        /** 宿主调用的先后（enter 必须早于同一集的取流请求）。 */
-        val calls = mutableListOf<String>()
-
         var settings = Settings()
         var openPlayer: Triple<String, Int, Long>? = null
         var screenOn: Boolean? = null
         var online = true
 
         override fun requestStream(vid: String, quality: Int) {
-            calls += "stream:$vid"
             streams += StreamRequest(vid, quality)
         }
 
@@ -197,20 +188,6 @@ class PlaybackSessionTest {
         }
 
         override fun isOnline(): Boolean = online
-
-        override fun playbackPageEntered(vid: String, index: Int) {
-            // 事实顺序的观察点：enter 必须先于取流请求（官方 record 879 在 player 前 16ms）
-            calls += "enter:$vid"
-            playbackEnters += vid to index
-        }
-
-        override fun playbackStarted(vid: String, episodeDurationSec: Int) {
-            playbackStarts += vid to episodeDurationSec
-        }
-
-        override fun playbackStopped() {
-            playbackStops++
-        }
     }
 
     private class FakeScheduler : Scheduler {
@@ -282,74 +259,6 @@ class PlaybackSessionTest {
         val f = Fixture().start(index = 1, position = 5_000)
         assertEquals(PlaybackState.Preparing(1), f.session.state)
         assertEquals(listOf(RecordingHost.StreamRequest("v1", 1080)), f.host.streams)
-    }
-
-    // ---------- 播放期上报 ----------
-
-    @Test
-    fun playbackEntryIsAnnouncedBeforeTheStreamRequest() {
-        val f = Fixture().start(index = 1)
-
-        assertEquals(
-            "enter 必须紧贴取流请求之前（官方 record 879 → 882 相隔 16ms）",
-            listOf("enter:v1", "stream:v1"),
-            f.host.calls,
-        )
-        assertEquals(listOf("v1" to 1), f.host.playbackEnters)
-    }
-
-    @Test
-    fun aReadyStreamAnnouncesStartWithTheEpisodeDurationInSeconds() {
-        val f = Fixture().start().ready()
-
-        assertEquals(listOf("v0" to 300), f.host.playbackStarts)
-    }
-
-    @Test
-    fun switchingEpisodesAnnouncesTheNewEpisode() {
-        val f = Fixture().start().ready()
-        f.session.skip(1)
-        f.ready()
-
-        assertEquals(listOf("v0" to 0, "v1" to 1), f.host.playbackEnters)
-        assertEquals(listOf("v0" to 300, "v1" to 300), f.host.playbackStarts)
-    }
-
-    @Test
-    fun aBackgroundPauseStopsReportingAndAPlayAgainStartsANewSession() {
-        val f = Fixture().start().ready()
-
-        f.session.onLifecyclePause()
-        assertEquals("退后台收口一次", 1, f.host.playbackStops)
-
-        f.session.play()
-        assertEquals(
-            "回前台再按播放要重新报起播（数据层据此换新播放会话 uuid）",
-            listOf("v0" to 300, "v0" to 300),
-            f.host.playbackStarts,
-        )
-        assertEquals("重新起播不是新的进页，不重复 enter", listOf("v0" to 0), f.host.playbackEnters)
-    }
-
-    @Test
-    fun leavingThePageStopsReportingOnlyOnce() {
-        val f = Fixture().start().ready()
-
-        f.session.onLifecyclePause()
-        f.session.release()
-
-        assertEquals(1, f.host.playbackStops)
-    }
-
-    @Test
-    fun aBackgroundPauseBeforeReadyReannouncesOnPlay() {
-        val f = Fixture().start() // 取流还没回来就退到后台
-        f.session.onLifecyclePause()
-        f.ready() // 后台里引擎就绪：这一次上报会被数据层的前台闸丢掉
-        f.session.play() // 回前台按播放必须重报
-
-        assertEquals(listOf("v0" to 300, "v0" to 300), f.host.playbackStarts)
-        assertEquals(listOf("v0" to 0), f.host.playbackEnters)
     }
 
     @Test

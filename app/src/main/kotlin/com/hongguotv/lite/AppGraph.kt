@@ -47,8 +47,6 @@ import java.io.File
 internal class AppGraph(
     private val context: Context,
     navigator: Navigator,
-    /** 宿主的前台标志：配套画像在后台不新开请求（沿用"后台不跑"那条铁律）。 */
-    private val isForeground: () -> Boolean = { true },
 ) {
 
     /** 诊断端口：五段探针与关键事件进 logcat（`adb logcat -s HongGuoTV`）。 */
@@ -127,43 +125,14 @@ internal class AppGraph(
         // 选清晰度时先避开本机解不了的编码：只支持 AVC 的老盒子不能再被分到 HEVC 码流
         decoders = AndroidDecoderCapabilities(),
         diagnostics = diagnostics,
-        // 配套画像跟着进程走（没有定时器）；签名是 CPU 活，挂到 Default 上，别占起播那一帧
-        scope = CoroutineScope(scope.coroutineContext + Dispatchers.Default),
-        isForeground = isForeground,
     )
     private val content: ContentPort = contentRepository
 
     init {
         // 注册是后台动作：失败不炸启动，内容端点要用时会由 withDevice 再 ensure 一次
-        scope.launch {
-            runCatching { devices.ensure() }
-            // 启动画像自己会 ensure 一次再签名（全新安装时构造期没有身份）
-            runCatching { contentRepository.startPortraits() }
-        }
+        scope.launch { runCatching { devices.ensure() } }
         // 启动静默检查更新（UpdateManager 内部 24h 节流；失败静默，不炸启动）
         scope.launch { runCatching { updates.autoCheck() } }
-    }
-
-    /**
-     * 宿主回前台：开启一个画像前台会话（冷启批/热启批由画像侧的会话闸去重——
-     * 首启时 init 那次已经开过，这里就是 no-op）。
-     * 不用 runCatching：它会吞 CancellationException，把取消伪装成普通失败，逐类型兜。
-     */
-    fun onHostResumed() {
-        scope.launch {
-            try {
-                contentRepository.startPortraits()
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // 画像批失败静默：不阻塞前台恢复
-            }
-        }
-    }
-
-    /** 宿主退后台：一条 ug_session_duration(force) 收口，画像停手到下次前台。 */
-    fun onHostPaused() {
-        contentRepository.stopPortraits()
     }
 
     /**
@@ -218,10 +187,6 @@ internal class AppGraph(
         navigator = navigator,
         media = media,
         scope = scope,
-        // 播放期上报：播放状态机报三件事实，协议与发送都在 data 层（这里只做接线）
-        onPlaybackPageEntered = contentRepository::onPlaybackPageEntered,
-        onPlaybackStarted = contentRepository::onPlaybackStarted,
-        onPlaybackStopped = contentRepository::onPlaybackStopped,
     )
 
     /** 收摊：取消作用域、停封面线程池与更新下载、把排队中的本地写入落盘后停掉写线程。 */

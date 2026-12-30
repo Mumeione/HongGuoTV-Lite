@@ -56,18 +56,6 @@ class PlaybackSession(
     private var streamLoaded = false
     private var pendingRetry: ScheduledTask? = null
 
-    /** 播放期上报：本会话已经报过 enter 的 vid（重试/换清晰度不重复报）。 */
-    private var announcedVid: String? = null
-
-    /** 本会话已经报过起播的 vid；退后台/换集会清空，等下一次 ready/play 再报。 */
-    private var startedVid: String? = null
-
-    /** 已经向数据层报过"进播放页"，停播只收口一次。 */
-    private var playbackAnnounced = false
-
-    /** 退后台停过播：回前台按播放时要强制重报一次起播（数据层会去重/换新会话）。 */
-    private var resumeNeedsStartReport = false
-
     /** 当前生效的倍速 / 清晰度 / 画面模式。侧栏读这三个，**不读端口的异步写入结果**。 */
     var speed: Float = PlaybackOptions.normalizeSpeed(1f)
         private set
@@ -126,16 +114,7 @@ class PlaybackSession(
         if (!keepBudget) recovery.reset()
         engine.stop()
         setState(PlaybackState.Preparing(index))
-        resumeNeedsStartReport = false
         val episode = data.episodes[index]
-        // 每集一次"进播放页"，且必须在取流请求之前：官方 enter_undertake 紧贴 player 请求前
-        // （record 879 → 882 相隔 16ms）。同一集的重试/换清晰度不再重复。
-        if (episode.vid != announcedVid) {
-            announcedVid = episode.vid
-            playbackAnnounced = true
-            host.playbackPageEntered(episode.vid, index)
-        }
-        startedVid = null
         host.requestStream(episode.vid, quality)
     }
 
@@ -184,16 +163,6 @@ class PlaybackSession(
         engine.play()
         if (state is PlaybackState.Playing || state is PlaybackState.Ended) {
             setState(PlaybackState.Playing(index, null, engine.buffering))
-        }
-        // 退后台停播后再按播放：同一集也算一次新的播放会话（数据层会换 uuid）。
-        // 只认已经就绪的引擎——还在缓冲时等 onReady 那条带真实集时长。
-        if (engine.ready) {
-            if (resumeNeedsStartReport) {
-                // 后台那一次起播就算报过也会被数据层的"前台才发"丢掉，这里必须重报
-                startedVid = null
-                resumeNeedsStartReport = false
-            }
-            announceStarted()
         }
         host.keepScreenOn(true)
     }
@@ -372,7 +341,6 @@ class PlaybackSession(
             else -> Unit
         }
         cancelRetry()
-        stopPlaybackReporting()
     }
 
     fun release() {
@@ -382,27 +350,6 @@ class PlaybackSession(
         host.keepScreenOn(false)
         engine.release()
         state = PlaybackState.Idle
-        stopPlaybackReporting()
-    }
-
-    // ---------- 播放期上报 ----------
-
-    /** 起播成功：只在引擎报 ready 时带真实集时长发一次；退后台后重新起播会再发。 */
-    private fun announceStarted() {
-        val vid = detail?.episodes?.getOrNull(index)?.vid ?: return
-        if (vid == startedVid) return
-        startedVid = vid
-        host.playbackStarted(vid, (engine.durationMs / 1000).coerceAtLeast(0).toInt())
-    }
-
-    /** 停播收口：退后台与离开播放页都只报一次；清空后下次 ready/play 才算新会话。 */
-    private fun stopPlaybackReporting() {
-        startedVid = null
-        announcedVid = null
-        if (!playbackAnnounced) return
-        playbackAnnounced = false
-        resumeNeedsStartReport = true
-        host.playbackStopped()
     }
 
     // ---------- 失败与重试 ----------
@@ -535,7 +482,6 @@ class PlaybackSession(
         override fun onReady() {
             setState(PlaybackState.Playing(index, pausedBy, buffering = false))
             host.keepScreenOn(pausedBy == null)
-            announceStarted()
         }
 
         override fun onChanged() {

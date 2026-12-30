@@ -6,8 +6,6 @@
     "stream": "https://api5-normal-sinfonlineb.fqnovel.com",
     "reading": "https://reading.snssdk.com",
     "api5": "https://api5-normal.fqnovel.com",
-    "is": "https://is.snssdk.com",
-    "abtest": "https://abtest3-misc.zijieapi.com",
     "site": "https://hongguoduanju.com",
     "log": "https://log5-applog-lf.fqnovel.com"
   },
@@ -119,18 +117,7 @@
       "queryProfile": "device",
       "query": [],
       "body": "{\"video_id\":\"$vid\",\"biz_param\":{\"detail_page_version\":0,\"device_level\":3,\"disable_digg_stat\":false,\"need_all_video_definition\":true,\"need_mp4_align\":false,\"use_os_player\":false,\"use_server_dns\":false,\"video_platform\":1024}}",
-      "note": "播放地址第一候选（2026-10-14 起的当前路由）。body 只认 video_id 单值：给 mixed_video_id_map / vid / 数组一律 100001 或 400。设备身份被拉黑时回 200 空体——这正是旧实现「所有影片都放不了」的真正原因，不是端点下线。"
-    },
-    "videoModelHandshake": {
-      "host": "reading",
-      "path": "/novel/player/video_model/v1/",
-      "method": "POST",
-      "signer": "full",
-      "queryProfile": "device",
-      "gzip": true,
-      "query": [],
-      "body": "{\"biz_param\":{\"detail_page_version\":0,\"device_level\":3,\"disable_digg_stat\":false,\"disable_video_relate_book\":false,\"from_video_id\":\"\",\"need_all_video_definition\":true,\"need_mp4_align\":false,\"source\":1,\"use_os_player\":false,\"use_server_dns\":true,\"use_server_dns_scene\":\"cold_start_stage\",\"video_platform\":3},\"content_type\":1001,\"video_id\":\"$seriesId\"}",
-      "note": "取流握手组的第一发（2026-10-31 官方 record 844，player 882 前 1.34s）：同一路径的旧端点，body 是官方 844 形状（source=1 / content_type=1001 / video_platform=3）。record 844 的 video_id 是当前剧集（book）id，与 885 的 book_ids_map 1001、886 的 comment book_id 同值，不是分集 vid；host 在 844 元数据里是 reading.snssdk.com（不是旧表项的 stream host），按样本对齐。"
+      "note": "旧的单 vid 取流端点（551 签名）：2026-11-16 起被 V5 取代，随时删；保留到取流链路重写时一并移除。"
     },
     "videoMultiPlayer": {
       "host": "reading",
@@ -143,188 +130,6 @@
       "gzip": true,
       "query": [],
       "note": "播放取流（批量 vid，官方主通道）。body 形状与解析口径见 PROTOCOL.md「取流」；响应 data 的 key 是 vid 本身。"
-    },
-    "videoMultiPreload": {
-      "host": "reading",
-      "fallbackHost": "api5",
-      "path": "/novel/player/multi_video_model/preload/v1",
-      "method": "POST",
-      "signer": "full",
-      "queryProfile": "device",
-      "binary": true,
-      "gzip": true,
-      "query": [],
-      "note": "起播预取（dr_scene:preload）。与 player 同形状；2026-10-31 晚起作为取流握手组的后置第三发（record 891，player 后 420ms），每次真实起播后照发当前 vid。批量响应里已含的后续 vid 仍直接命中缓存，不为预取另发业务请求。"
-    },
-    "multiVideoDetailPreload": {
-      "host": "reading",
-      "path": "/novel/player/multi_video_detail/preload/v1",
-      "method": "POST",
-      "signer": "full",
-      "queryProfile": "device",
-      "gzip": true,
-      "query": [],
-      "body": "{\"biz_param\":{\"detail_page_version\":0,\"disable_digg_stat\":false,\"disable_video_relate_book\":false,\"image_shrink_datas_str\":\"W3siaW1hZ2VfdHlwZSI6MywiaW1hZ2Vfd2lkdGgiOjcxOSwic2hyaW5rX3R5cGUiOjN9LHsiaW1h\\nZ2VfdHlwZSI6NCwiaW1hZ2Vfd2lkdGgiOjYzLCJzaHJpbmtfdHlwZSI6NH1d\\n\",\"need_all_video_definition\":false,\"need_mp4_align\":false,\"screen_width_px\":\"719\",\"source\":7,\"use_os_player\":false,\"use_server_dns\":false},\"dr_scene\":\"preload\",\"series_id\":\"$seriesId\"}",
-      "note": "取流握手组第二发（record 845，player 前 1.33s）：批量详情预取。biz_param 的 image_shrink_datas_str 是样本固定 base64（解出来是两张图的 shrink 规则），screen_width_px/source=7 照样本固定；series_id 官方样本逗号分隔多个相关剧，我们只有当前剧 id，按真实值发单个。"
-    },
-    "videoPackPlayback": {
-      "host": "api5",
-      "path": "/reading/distribution/video_pack_fields/video_playback/v1/",
-      "method": "POST",
-      "signer": "full",
-      "queryProfile": "device",
-      "binary": true,
-      "gzip": false,
-      "query": [],
-      "note": "取流握手组的玩家侧补充（record 885，player 后 110ms）：**POST + 明文 JSON body**（462 字节，已从 Reqable capture 按内容长度逐字恢复；规格早期记成 GET 是误记）。body 的 book_ids_map 1001 用当前剧 id、item_ids_map 1004 用当前 vid；官方此请求的 x-ss-stub 为空，我们沿用统一签名器会多带一个 stub（只多一个校验头，不改 body）。"
-    },
-    "commentList": {
-      "host": "reading",
-      "path": "/novel/commentapi/comment/list/$bookId/v1",
-      "method": "POST",
-      "signer": "full",
-      "queryProfile": "device",
-      "binary": true,
-      "gzip": true,
-      "query": [],
-      "headers": {"comment-source": "4", "server-channel": "26"},
-      "note": "取流握手组第三发（record 886，player 后 110ms）：评论列表。只发不解析，响应丢弃；path 与 body 的 book_id/group_id 都是当前剧集 id（record 886 实证），event 里的评论内容与本应用无关。"
-    },
-    "companionSettings": {
-      "host": "is",
-      "path": "/service/settings/v3/",
-      "method": "POST",
-      "signer": "full",
-      "queryProfile": "device",
-      "binary": true,
-      "query": [
-        ["app", "1"],
-        ["ctx_infos", "eyJlIjoiZW4rUFFoOXVNRUZ2T3RFaGFkWVMydz09IiwidiI6OTMyOTkyMn0="],
-        ["settings_time", "$settingsTime"],
-        ["account_region", "cn-sc"]
-      ],
-      "headers": {"x-neptune": "-8|50:51:59:30:40:47:49:39"},
-      "note": "配套画像：settings。body 是**单个 0x00 字节且不 gzip**（x-ss-stub = md5(0x00)），另有 x-neptune 头；ctx_infos 是抓包里的固定值，形状对齐即可。"
-    },
-    "companionAbtest": {
-      "host": "abtest",
-      "path": "/common",
-      "method": "GET",
-      "signer": "full",
-      "queryProfile": "device",
-      "query": [
-        ["ecomterm_sdk_version", "44800"],
-        ["account_region", "cn-sc"]
-      ],
-      "note": "配套画像：abtest。业务参数只有一个 ecomterm_sdk_version。"
-    },
-    "companionCue": {
-      "host": "api5",
-      "path": "/reading/bookapi/search/cue/v",
-      "method": "GET",
-      "signer": "full",
-      "queryProfile": "device",
-      "query": [
-        ["user_is_login", "0"],
-        ["cold_start_session", "0"],
-        ["bookstore_tab", "16"],
-        ["app_launch_time", "$appLaunchTime"],
-        ["last_consume_item_duration", "0"],
-        ["last_book_id", "$lastBookId"],
-        ["search_source", "1"],
-        ["last_search_page_interval", "0"],
-        ["last_book_consume_time", "0"],
-        ["limit", "0"],
-        ["tab_name", "feed"],
-        ["last_consume_interval", "0"],
-        ["cue_type", "0"],
-        ["gender", "2"]
-      ],
-      "note": "配套画像：搜索默认词。搜索主链路仍是官网免签名接口，这里只作为画像流量。last_book_id 用 0 表示「这次启动还没消费过内容」，是官方新会话的形状。"
-    },
-    "companionHistory": {
-      "host": "api5",
-      "path": "/reading/bookapi/read_history/list/v",
-      "method": "GET",
-      "signer": "full",
-      "queryProfile": "device",
-      "query": [
-        ["book_type", "$bookType"],
-        ["offset", "0"],
-        ["limit", "0"],
-        ["query_soft_deleted", "false"],
-        ["is_first_load", "false"],
-        ["last_min_read_timestamp_ms", "0"],
-        ["full_field", "false"]
-      ],
-      "note": "配套画像：观看历史（未登录会回空列表，但请求本身是画像）。官方每次爆发是同一形状的五六种 book_type 连发（record 1246/1452/1454/1457/1459/1466），所以 book_type 走占位符，由调用方按类型发多条，不复制端点副本。"
-    },
-    "companionReport": {
-      "host": "api5",
-      "path": "/reading/bookapi/client_report/v",
-      "method": "POST",
-      "signer": "full",
-      "queryProfile": "device",
-      "binary": true,
-      "gzip": true,
-      "note": "配套画像：会话打点。body 是调用方拼的信封 JSON（channel/device_type/key/os_version/platform/session_id/time_check/timestamp/value/version_code，value 为内层 JSON 字符串），gzip + x-ss-stub 由签名器按实际字节完成。样本：GP 包 record 663/665/689/700/836/855；播放期三个 key（enter_undertake_landing_page / video_play_new / ug_session_duration(force)）见 record 879/940/939/1097/1192/949/1344。信封 session_id 是普通会话 uuid（start 打点 #0，其余 #1），内层 ug_session_uuid 是播放会话自己的 uuid。"
-    },
-    "historyUpdate": {
-      "host": "api5",
-      "path": "/reading/bookapi/read_history/update/v",
-      "method": "POST",
-      "signer": "full",
-      "queryProfile": "device",
-      "binary": true,
-      "gzip": true,
-      "note": "播放期起播标记（read_history/update/v）：body 是调用方按当前剧/集拼的 update_datas JSON（position/duration 全 0，语义是「开始看」而不是进度同步），gzip + x-ss-stub 由签名器按实际字节完成。形状见 record 1440；GP 播放期归档的 936 与之同形，信封 host 是 api5-normal（我们按 GP 口径选 api5）。book_type=2：取流桶 1004 是短剧，短剧样本（1440，book_id+vid）用 2；936/948 的 feed 演员内容用 4——我们只取 1004，恒 2。"
-    },
-    "progressUpload": {
-      "host": "api5",
-      "path": "/reading/bookapi/read_progress/upload/v",
-      "method": "POST",
-      "signer": "full",
-      "queryProfile": "device",
-      "binary": true,
-      "gzip": true,
-      "note": "播放期起播标记的进度一侧（read_progress/upload/v）：body 是调用方按当前剧/集拼的 books JSON（current_play_time/page_progress_rate 全 0），与 history/update 同一个 book_type 口径；形状见 record 1441（国内包样本，信封 host 是 sinfonlineb）。我们按 GP 口径用 api5（record 936 的 GP 信封 host）。"
-    },
-    "companionPlanSearch": {
-      "host": "api5",
-      "path": "/reading/bookapi/plan/v",
-      "method": "GET",
-      "signer": "full",
-      "queryProfile": "device",
-      "query": [
-        ["user_is_login", "0"],
-        ["bookstore_tab", "16"],
-        ["app_launch_time", "$appLaunchTime"],
-        ["bookstore_tab_type", "16"],
-        ["scene", "10"],
-        ["is_horizontal_screen", "false"],
-        ["last_book_consume_time", "0"],
-        ["limit", "0"],
-        ["tab_name", "feed"],
-        ["last_consume_interval", "0"],
-        ["from", "search_input_page"],
-        ["query_history_removed", "false"],
-        ["total_chapter_num", "0"],
-        ["offset", "0"],
-        ["current_chapter_num", "0"],
-        ["search_middle_page_version", "5"],
-        ["search_source", "1"],
-        ["new_search_middle_page", "true"],
-        ["reader_single_col_from_ip_strategy", "false"],
-        ["effective_inspire_time", "0"],
-        ["post_id", "0"],
-        ["search_histories", "$searchHistories"],
-        ["hot_word_exchange", "false"],
-        ["last_search_page_interval", "0"],
-        ["pad_column_detail", "0"],
-        ["client_ab_info", "{\"short_series_tab_new_search_page\":false,\"book_store_tab_new_search_page\":false,\"new_sug_page\":false,\"short_play_sug\":false,\"middle_style_from_video\":false,\"result_style_from_video\":false,\"search_middle_rank_style\":0}"],
-        ["gender", "2"]
-      ],
-      "note": "配套画像：搜索中间页（官方打开搜索页时与 cue 同时发，plan 先 cue 后；四榜数据就在它的响应里；样本 record 1211/6164 逐字参数）。search_histories 是 JSON 字符串数组（真实搜索词，签名器统一编码）；官方无历史时整个参数省略——调用方对空历史传副本端点（去掉该行）。与 seasonLine 同接口不同变体：路径无 :version 后缀、from=search_input_page、tab=16。"
     }
   }
 }

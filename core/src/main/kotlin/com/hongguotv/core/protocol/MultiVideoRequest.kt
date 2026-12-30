@@ -14,7 +14,6 @@ import org.json.JSONObject
 object MultiVideoRequest {
 
     const val SCENE_PLAYER = "player"
-    const val SCENE_PRELOAD = "preload"
 
     /** 请求侧的内容类型分组：短剧。官方样本里还会出现 `1001`（另一内容类型），与我们无关。 */
     private const val SHORT_PLAY_BUCKET = "1004"
@@ -22,7 +21,6 @@ object MultiVideoRequest {
     /** 端点表里的 id，调用方不必记字符串。 */
     fun endpointId(scene: String): String = when (scene) {
         SCENE_PLAYER -> "videoMultiPlayer"
-        SCENE_PRELOAD -> "videoMultiPreload"
         else -> throw IllegalArgumentException("未知取流场景：$scene")
     }
 

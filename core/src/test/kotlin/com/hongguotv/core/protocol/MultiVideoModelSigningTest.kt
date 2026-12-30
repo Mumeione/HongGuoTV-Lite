@@ -69,13 +69,6 @@ class MultiVideoModelSigningTest {
         assertEquals("gzip", request.headers["Content-Encoding"])
     }
 
-    @Test
-    fun preloadSharesTheSameShape() {
-        val request = signer().signWithBody(Endpoints["videoMultiPreload"], emptyMap(), body)
-        assertTrue(request.url.contains("/multi_video_model/preload/v1?"))
-        assertEquals("gzip", request.headers["Content-Encoding"])
-    }
-
     /** binary POST 忘了给 body 必须响亮失败：空 body 的 POST 比不发更招风控。 */
     @Test
     fun missingBodyForBinaryPostFailsLoudly() {

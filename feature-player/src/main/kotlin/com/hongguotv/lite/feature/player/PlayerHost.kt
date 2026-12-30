@@ -30,18 +30,6 @@ interface PlayerHost {
     fun notify(text: String)
 
     /**
-     * 进了播放页、取流请求就要发出（每集一次）。播放层只报事实：[vid] 与集序号，
-     * 剧 id / 季号由页面从详情补齐；上报怎么组装、什么时候发全在数据层。
-     */
-    fun playbackPageEntered(vid: String, index: Int)
-
-    /** 起播成功（首帧）：把 [episodeDurationSec] 交给数据层填 video_play_new。 */
-    fun playbackStarted(vid: String, episodeDurationSec: Int)
-
-    /** 停播（退后台/离开播放页）：播放期上报停手。 */
-    fun playbackStopped()
-
-    /**
      * 当前是否连着网。**断网时不排自动重试**：否则三次预算会在八秒内被烧光，
      * 用户看到的却是"已自动重试 3 次"，而其实一次都没真正试成（旧实现同口径）。
      */
