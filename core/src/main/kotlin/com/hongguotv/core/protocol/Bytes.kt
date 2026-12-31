@@ -33,6 +33,20 @@ internal fun xor(a: ByteArray, b: ByteArray) = ByteArray(a.size) { (a[it].u() xo
 internal fun rol(v: Int, n: Int) = Integer.rotateLeft(v, n)
 internal fun ror(v: Int, n: Int) = Integer.rotateRight(v, n)
 
+/** F13 V5 的分支哈希用的 32 位滚动函数（移植自 openhongguo sign/prim.go:getIV）。 */
+internal fun getIv(iv: Int, data: ByteArray): Int {
+    var value = iv
+    for (i in data.indices) {
+        val b = data[i].u()
+        value = if (i and 1 == 0) {
+            (value ushr 4) xor value xor (value shl 6) xor b
+        } else {
+            ((value ushr 7) xor value xor (b or (value shl 12))).inv()
+        }
+    }
+    return value
+}
+
 /** 请求体压缩。压缩与 stub 的先后顺序见 PROTOCOL.md「端点表」，这里只提供字节操作。 */
 internal fun gzipBytes(data: ByteArray): ByteArray =
     ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(data) } }.toByteArray()

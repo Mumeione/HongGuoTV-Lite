@@ -40,16 +40,18 @@ class FullSuiteSigningTest {
     }
 
     /**
-     * ticket 循环是这套签名最反直觉的一处：`_rticket` 要一直试到 query 落在 hash branch 0。
-     * 不满足时服务端直接拒绝，所以这里把它钉住。
+     * ticket 循环是这套签名最反直觉的一处：`_rticket` 要一直试到 x-medusa field 13 命中
+     * 已实现的分支（5 / 12）。命不中时服务端直接 200 空体，所以这里把它钉住。
      */
     @Test
-    fun ticketLoopLandsOnBranchZero() {
+    fun ticketLoopLandsOnImplementedField13Branch() {
         val body = """{"series_id":"123"}""".toByteArray()
         val request = signer().sign("https://example.com/api", mapOf("q" to "测试"), body)
         val query = request.url.substringAfter('?')
 
-        assertEquals("签名分支必须为 0", 0, signer().branch(query, body, (now / 1000).toInt()))
+        val ts = query.split('&').first { it.startsWith("ts=") }.substringAfter('=').toInt()
+        val variant = F13V5.variant(sm3(query.toByteArray()), digest("MD5", body), ts)
+        assertTrue("field 13 分支必须是 5 或 12：$variant", variant == 5 || variant == 12)
         assertTrue("query 必须带 ts", query.split('&').any { it.startsWith("ts=") })
         assertTrue("query 必须带 _rticket", query.split('&').any { it.startsWith("_rticket=") })
     }

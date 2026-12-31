@@ -75,22 +75,18 @@ class SignerDeviceTest {
         assertFalse("旧档案没有 klink 就不带空参数", signed.url.contains("klink_egdi"))
     }
 
-    /** 版本换了 x-medusa 必须跟着换：它读的是设备档案，不是另一份常量。 */
+    /** 版本换了，UA 与 x-medusa 的设备描述都必须跟着换：都读设备档案/query，不是另一份常量。 */
     @Test
-    fun medusaFollowsTheProfileVersion() {
+    fun `medusa and user agent follow the profile version`() {
         val base = DeviceProfile.DEFAULT
         val bumped = base.copy(appVersion = "9.9.9.9", versionCode = 99999)
-        val identity = DeviceIdentity("7123456789012345678", "8123456789012345678")
-        val url = "https://example.com/api?q=1"
-        val signer = Signer(identity, base, { 1_800_500_000_000L }, { 0.5 })
-        // medusa 只支持 hash branch 0（生产里 sign() 会调 ticket 找到这样一个 ts）
-        var ts = 1_800_500_000
-        while (signer.branch("q=1", null, ts) != 0) ts++
+        val ua = FullSuiteSigner(identity, bumped).sign(Endpoints["detail"], mapOf("seriesId" to "7")).headers.getValue("User-Agent")
+        assertTrue("UA 跟着档案版本：$ua", ua.contains("com.phoenix.read.oversea.gp/99999"))
 
-        val current = signer.medusa(url, null, ts)
-        val other = Signer(identity, bumped, { 1_800_500_000_000L }, { 0.5 }).medusa(url, null, ts)
-
-        assertNotEquals("档案版本不同，签名必须不同", current, other)
+        // x-medusa 的 device 段（field 7 / env field 14）取 query 的 version_name
+        val query = "device_platform=android&device_type=Z500M&device_brand=asus&os_version=7.0" +
+            "&version_name=9.9.9.9&device_id=${identity.deviceId}"
+        assertEquals("9.9.9.9", MedusaV5.deviceOf(query, identity.deviceId)!!.appVersion)
     }
 
     /** query 里的 cdid 必须用注册时那一个，不能是另一个随机值。 */
