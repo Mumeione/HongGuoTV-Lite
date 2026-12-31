@@ -15,7 +15,14 @@
   - drpys, `spider/js/红果果[短].js`
   - [`woshishiq1/drpys` @ `22261adf`](https://github.com/woshishiq1/drpys/tree/22261adfa31435e3b3ef5a730b8a2a75bcaf1715)（2026-10-26 在线核验快照可达）
   - 对照源与许可全文：`licenses/LICENSE.drpys`（建仓前取回归档，原对照源为旧仓库 `vendor/hongguo.cjs`）
-  - 本仓库改动：完整 Kotlin 实现；签名只选择已验证的 hash branch 0；加密媒体通过 Media3 DataSource 直接读取；增加样本边界检查、子样本处理和 AVC 原始编码恢复。
+  - 本仓库改动：完整 Kotlin 实现；加密媒体通过 Media3 DataSource 直接读取；增加样本边界检查、子样本处理和 AVC 原始编码恢复。
+  - 原 drpys 版旧签名（`v04.06.04`、hash branch 0）已于 2026-12-30 整体移除。
+- `core` 的 **V5 请求签名**（F13 field 13 / Medusa v04.10.03 / Helios / Gorgon / AES-V5、播放 V5 请求组装、设备信封派生）
+  移植自 **beilunyang/openhongguo** 0.4.2（Apache-2.0）：
+  - 上游仓库：https://github.com/beilunyang/openhongguo
+  - 许可全文：`licenses/LICENSE.openhongguo`（Apache-2.0；与 GPL-3.0-only 兼容，保留原声明）
+  - 移植范围：`core/protocol/{F13V5,MedusaV5,HeliosV5,GorgonV5,PlaybackV5Aes,PlaybackV5Signer,Signer,V5Tables}.kt`；
+    签名黄金向量（`core/src/test/resources/protocol/v5/`）取自其 `internal/protocol/sign/testdata`。
 - 工程骨架思想源自旧仓库；旧仓库骨架派生自 @react-native-tvos/template-tv 0.81.0-0（MIT，版本号取自旧仓库 `vendor/NOTICE.md` 的记载），许可全文见 `licenses/LICENSE.template-tv`。
 
 APK 不包含 Node、React Native、JavaScript 引擎或该 JavaScript 源文件。本应用不是内容平台官方客户端。
