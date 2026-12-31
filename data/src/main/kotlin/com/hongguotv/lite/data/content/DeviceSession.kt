@@ -57,7 +57,7 @@ interface DeviceIdentitySource {
     /** 确保有身份：没注册就先注册，并发调用收敛成一次请求。失败抛 [UpstreamError]。 */
     suspend fun ensure(): DeviceSnapshot
 
-    /** 风控后换一台设备（新身份 + 下一份平板档案）。冷却期内返回 null，不重复注册。 */
+    /** 换一台设备（新身份 + 下一份平板档案）。最近注册失败退避期内返回 null。 */
     suspend fun renew(reason: String): DeviceSnapshot?
 }
 
@@ -76,8 +76,8 @@ class FixedDeviceIdentity(private val value: DeviceSnapshot) : DeviceIdentitySou
  *
  * 1. 启动时 [ensure]：本地没有注册结果就发一次匿名 `device_register`，成功后
  *    id / 档案 / Cookie 一起落盘；以后每次启动都读这一份，**不再注册**；
- * 2. 只有平台明确要求换设备（`needsNewDevice`）时才 [renew]：换下一份平板档案 + 一对新身份，
- *    并且有 [RENEW_COOLDOWN_MS] 的冷却；空体与限流码都不换——一集一换只会把设备数刷起来；
+ * 2. 平台要求换设备（`needsNewDevice`）或取流 200 空体时 [renew]：换下一份平板档案 + 一对新身份。
+ *    没有冷却——空体场景由 [StreamResolver] 限次（同设备 2 次 → 换设备 ≤2 次）；
  * 3. 注册请求本身不带账号、不带签名头，模拟的是匿名游客。
  */
 class DeviceSession(
@@ -141,19 +141,15 @@ class DeviceSession(
     private fun blocked(): Throwable? =
         failure?.takeIf { clock() - failureAt < FAILURE_BACKOFF_MS }
 
-    override suspend fun renew(reason: String): DeviceSnapshot? = rotate(reason, forced = false)
+    override suspend fun renew(reason: String): DeviceSnapshot? = rotate(reason)
 
     /**
-     * 手动换一台设备：**忽略 12 小时冷却**，但不忽略"注册失败后 60 秒退避"。
-     *
-     * 冷却挡的是"一失败就换设备"；用户按下「重新注册」是明确的人工意图，冷却期内静默
-     * 返回 null 会让人以为按钮坏了。退避不同——它挡的是失败风暴，连点按钮同样会打出一串
-     * 注册请求，所以照旧生效（这一分钟内返回 false，界面提示稍后重试）。
+     * 手动换一台设备：与自动换新同一条路，只受"注册失败后 60 秒退避"约束（防失败风暴/连点）。
      */
-    override suspend fun reRegister(): Boolean = rotate(MANUAL_REASON, forced = true) != null
+    override suspend fun reRegister(): Boolean = rotate(MANUAL_REASON) != null
 
-    private suspend fun rotate(reason: String, forced: Boolean): DeviceSnapshot? {
-        // 刚失败过的这一分钟不发请求：自动换新与手动点击都一样（见 reRegister 的说明）
+    private suspend fun rotate(reason: String): DeviceSnapshot? {
+        // 刚失败过的这一分钟不发请求：自动换新与手动点击都一样
         blocked()?.let { return null }
         val base = current ?: try {
             ensure()
@@ -162,10 +158,8 @@ class DeviceSession(
         } catch (error: Exception) {
             return null
         }
-        if (!forced && !canRenew(base)) return null
         return mutex.withLock {
             val fresh = current ?: base
-            if (!forced && !canRenew(fresh)) return@withLock null
             // 换新失败不要把旧身份丢掉：旧身份还能继续试，丢掉只会让下次请求连签名都没有
             val next = try {
                 register(nextProfileIndex = DeviceProfile.indexOf(fresh.profile) + 1, renewed = true)
@@ -178,12 +172,6 @@ class DeviceSession(
             diagnostics.event("device.renewed", mapOf("reason" to reason, "model" to next.profile.model))
             next
         }
-    }
-
-    /** 冷却：同一台设备 12 小时内最多换一次，避免"一失败就重新注册"。 */
-    private fun canRenew(snapshot: DeviceSnapshot): Boolean {
-        if (snapshot.renewedAt <= 0L) return true
-        return clock() - snapshot.renewedAt >= RENEW_COOLDOWN_MS
     }
 
     private suspend fun register(nextProfileIndex: Int, renewed: Boolean): DeviceSnapshot = try {
@@ -350,9 +338,6 @@ class DeviceSession(
          * 失败回退旧档案继续用——升级不能把一台能用的设备变成不能用的。
          */
         private const val SCHEMA = 3
-
-        /** 风控换新的冷却：比"重试"慢得多，比"永远不换"快得多。 */
-        const val RENEW_COOLDOWN_MS = 12 * 60 * 60 * 1000L
 
         /** 手动重新注册的诊断口径：日志里要能分清"风控自动换的"与"用户按的"。 */
         private const val MANUAL_REASON = "manual"

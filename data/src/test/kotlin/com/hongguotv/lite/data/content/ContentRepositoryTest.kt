@@ -11,6 +11,7 @@ import com.hongguotv.core.protocol.DeviceIdentity
 import com.hongguotv.core.protocol.DeviceProfile
 import com.hongguotv.core.protocol.Endpoints
 import com.hongguotv.core.protocol.HttpMethod
+import com.hongguotv.core.protocol.MultiVideoRequest
 import com.hongguotv.core.protocol.SignedRequest
 import com.hongguotv.lite.data.http.HttpTransport
 import kotlinx.coroutines.test.runTest
@@ -651,103 +652,74 @@ class ContentRepositoryTest {
     }
 
     @Test
-    fun streamUsesTheBatchRouteWithTheInjectedIdentity() = runTest {
+    fun streamUsesTheV5PlaybackRouteWithTheInjectedIdentity() = runTest {
         val repo = repository { request -> route(request, search = "") }
         repo.stream("123", 1080)
         val first = transport!!.urls.first()
         assertTrue(
-            "首选批量端点（reading.snssdk.com）：$first",
+            "走 V5 播放端点（reading.snssdk.com）：$first",
             first.startsWith("https://reading.snssdk.com/novel/player/multi_video_model/player/v1"),
         )
-        // 身份是注入的那一对；内置的固定值已被平台拉黑（字面量：LEGACY 已收进 core 测试作用域）
+        // 身份是注入的那一对；内置的固定值已被平台拉黑
         assertTrue("必须带注入的 device_id：$first", first.contains("device_id=${identity.deviceId}"))
         assertFalse("不能带内置身份：$first", first.contains("1905892595378490"))
+        assertTrue("V5 query 必须带 _rticket：$first", first.contains("_rticket="))
+        assertFalse("V5 播放 query 没有 ts：$first", first.contains("&ts="))
     }
 
-    /** 批量请求要带"当前 + 后续两集"：顺序表来自详情，凑不出就只发自己。 */
+    /** V5 一次只发当前一集；body 单 vid 字面量、gzip 后签名与 stub 覆盖压缩字节。 */
     @Test
-    fun batchCarriesTheCurrentAndTheNextTwoEpisodes() = runTest {
+    fun streamSendsOnlyTheCurrentVidWithGzipAndV5Headers() = runTest {
         val repo = repository { request -> route(request, search = "", detail = videoDetailResponse()) }
-        repo.detail("7") // 顺序：100、500、900
+        repo.detail("7") // 详情不再把分集顺序交给取流：V5 一次只发当前 vid
         repo.stream("500", 720)
 
-        val batch = transport!!.requests.first { it.url.contains("/multi_video_model/") }
-        assertEquals(listOf("500", "900"), requestVids(batch))
-        assertTrue("必须是 POST", batch.method == HttpMethod.POST)
-        assertTrue("body 要 gzip：${batch.headers}", batch.headers["Content-Encoding"] == "gzip")
-    }
-
-    /** 同批里其它集在第一次响应里就带了 video_list：预取必须命中缓存，不再发一次签名请求。 */
-    @Test
-    fun prefetchHitsTheBatchCacheWithoutASecondRequest() = runTest {
-        val repo = repository { request ->
-            when {
-                request.url.contains("/novel/player/video_detail/") -> videoDetailResponse()
-                request.url.contains("/multi_video_model/") -> multiDirect(requestVids(request))
-                else -> throw IOException("未预期的请求：${request.url}")
-            }
-        }
-        repo.detail("7") // 顺序：100、500、900 —— 批量请求因此一次带回三集
-        val transport = transport!!
-        val first = repo.stream("100", 720)
-        assertEquals("https://cdn.example/100-720.mp4", first.url)
-        val afterFirst = transport.requests.size
-
-        val next = repo.stream("500", 720)
-        assertEquals("预取不该再发请求", afterFirst, transport.requests.size)
-        assertEquals("https://cdn.example/500-720.mp4", next.url)
-    }
-
-    /** 批量端点结构性失败 → 回退旧端点；用户侧的播放不受影响。 */
-    @Test
-    fun batchFailureFallsBackToTheLegacyEndpoint() = runTest {
-        var multiCalls = 0
-        val repo = repository { request ->
-            when {
-                request.url.contains("/multi_video_model/") -> {
-                    multiCalls++
-                    """{"BaseResp":{"StatusCode":0},"code":0,"data":{}}"""
-                }
-                request.url.contains("/novel/player/video_model/") -> videoModelResponse()
-                request.url.startsWith("https://example.com/") -> streamInfo(JSONObject()
-                    .put("v0", JSONObject().put("vheight", 720).put("codec_type", "h264").put("main_url", "https://example.com/a.mp4")))
-                else -> throw IOException("未预期的请求：${request.url}")
-            }
-        }
-        val info = repo.stream("123", 720)
-
-        assertEquals("https://example.com/a.mp4", info.url)
-        assertEquals(1, multiCalls)
-        assertTrue(
-            "回退必须真的打旧端点：${transport!!.urls}",
-            transport!!.urls.any { it.contains("/novel/player/video_model/") },
+        val request = transport!!.requests.single { it.url.contains("/multi_video_model/") }
+        assertEquals(listOf("500"), requestVids(request))
+        assertTrue("必须是 POST", request.method == HttpMethod.POST)
+        assertEquals("body 要 gzip", "gzip", request.headers["Content-Encoding"])
+        assertEquals(
+            "stub 覆盖压缩后的字节",
+            java.security.MessageDigest.getInstance("MD5").digest(request.body).joinToString("") { "%02X".format(it) },
+            request.headers["x-ss-stub"],
         )
-    }
-
-    /** 连续两次端点级失败后粘住旧端点：不能每集都白等一次批量请求。 */
-    @Test
-    fun repeatedBatchFailuresStickToTheLegacyEndpoint() = runTest {
-        var multiCalls = 0
-        val repo = repository { request ->
-            when {
-                request.url.contains("/multi_video_model/") -> {
-                    multiCalls++
-                    """{"BaseResp":{"StatusCode":0},"code":0,"data":{}}"""
-                }
-                request.url.contains("/novel/player/video_model/") -> videoModelResponse()
-                request.url.startsWith("https://example.com/") -> streamInfo(JSONObject()
-                    .put("v0", JSONObject().put("vheight", 720).put("codec_type", "h264").put("main_url", "https://example.com/a.mp4")))
-                else -> throw IOException("未预期的请求：${request.url}")
-            }
+        assertTrue("带 x-khronos", !request.headers["x-khronos"].isNullOrBlank())
+        assertTrue("带 x-helios", !request.headers["x-helios"].isNullOrBlank())
+        assertTrue("带 x-medusa", !request.headers["x-medusa"].isNullOrBlank())
+        listOf("x-argus", "x-ladon", "x-gorgon").forEach { h ->
+            assertFalse("V5 播放不该带 $h", request.headers.containsKey(h))
         }
-        listOf("100", "500", "900").forEach { repo.stream(it, 720) }
-
-        assertEquals("两次失败后不再试批量", 2, multiCalls)
+        assertTrue("播放 UA 是 Cronet 版", request.headers.getValue("User-Agent").contains("Cronet/TTNetVersion"))
     }
 
-    /** 设备码只换设备、不换端点：换新失败（冷却中）时原样上抛，不额外打旧端点。 */
+    /** 每集各发一条 V5 请求，不再有批量凑集/结果缓存。 */
     @Test
-    fun deviceRejectedCodeDoesNotFallBackToTheLegacyEndpoint() = runTest {
+    fun eachStreamSendsItsOwnV5Request() = runTest {
+        val repo = repository { request -> multiDirect(requestVids(request)) }
+
+        val first = repo.stream("100", 720)
+        val again = repo.stream("100", 720)
+
+        assertEquals("https://cdn.example/100-720.mp4", first.url)
+        assertEquals("https://cdn.example/100-720.mp4", again.url)
+        assertEquals("每集一条请求，不做缓存", 2, transport!!.requests.size)
+    }
+
+    /** 结构错误（data 缺桶）是端点/上游问题：不重试、不换设备。 */
+    @Test
+    fun shapeFailureIsNotRetried() = runTest {
+        val repo = repository { request ->
+            if (request.url.contains("/multi_video_model/")) """{"BaseResp":{"StatusCode":0},"code":0,"data":{}}"""
+            else throw IOException("未预期的请求：${request.url}")
+        }
+
+        assertFailsWith<UpstreamError.Shape> { repo.stream("123", 720) }
+        assertEquals("结构错误只打一次", 1, transport!!.requests.size)
+    }
+
+    /** 设备码换设备走 withDevice；换新失败时原样上抛，不做额外重试。 */
+    @Test
+    fun deviceRejectedCodeRenewsAndFailsWithoutRetry() = runTest {
         val renewals = mutableListOf<String>()
         val devices = object : DeviceIdentitySource {
             override fun snapshot(): DeviceSnapshot = DeviceSnapshot(identity, DeviceProfile.DEFAULT)
@@ -764,7 +736,7 @@ class ContentRepositoryTest {
 
         assertEquals(263175, error.code)
         assertEquals("必须先尝试换设备", listOf("risk-263175"), renewals)
-        assertEquals("不换端点：只有一次批量请求", 1, transport.urls.size)
+        assertEquals("换新失败就上抛：只有一次取流请求", 1, transport.urls.size)
     }
 
     /** 限流码：退避后**原样重发同一签名 URL**（时间戳与签名都不重算）。 */
@@ -897,33 +869,83 @@ class ContentRepositoryTest {
         assertTrue("第二次必须走备源：${transport!!.urls}", transport!!.urls[1].startsWith("https://api5-normal.fqnovel.com/"))
     }
 
-    /** 当前请求的那一集不进缓存：重进播放必须重新取，缓存只服务"同批带回的其它集"。 */
     @Test
-    fun theRequestedEpisodeIsNotCached() = runTest {
-        val repo = repository { request -> multiDirect(requestVids(request)) }
-
-        repo.stream("100", 720)
-        repo.stream("100", 720)
-
-        assertEquals("当前集不该命中缓存", 2, transport!!.requests.size)
+    fun streamRequestBodyMatchesTheV5Literal() {
+        val body = String(MultiVideoRequest.body("123"), Charsets.UTF_8)
+        assertEquals(
+            """{"biz_param":{"detail_page_version":0,"device_level":1,"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024},"mixed_video_id_map":{"1004":["123"]},"dr_scene":"player"}""",
+            body,
+        )
     }
 
-    /** 200 空体是设备被拦，不是端点坏了：一次请求都不多打，也不回退。 */
+    /** 空体：同设备重签再试 1 次就成功（间隔 300ms 由测试时钟自动推进）。 */
     @Test
-    fun emptyBodyDoesNotFallBackToTheLegacyEndpoint() = runTest {
+    fun emptyBodyRetriesOnceOnTheSameDeviceThenSucceeds() = runTest {
+        var calls = 0
+        val repo = repository { request ->
+            if (request.url.contains("/multi_video_model/")) {
+                calls++
+                if (calls == 1) throw UpstreamError.EmptyBody()
+            }
+            multiDirect(requestVids(request))
+        }
+
+        val info = repo.stream("100", 720)
+
+        assertEquals("https://cdn.example/100-720.mp4", info.url)
+        assertEquals("同设备重签一次共两条", 2, transport!!.requests.size)
+        assertEquals(
+            "两次是同一台设备",
+            listOf(identity.deviceId, identity.deviceId),
+            transport!!.urls.map { Regex("device_id=(\\d+)").find(it)!!.groupValues[1] },
+        )
+    }
+
+    /** 同设备两次空体 → 换设备重注册（最多 2 次）；新设备各再试 2 次。 */
+    @Test
+    fun twoEmptyAttemptsRenewTheDeviceUpToTwoResets() = runTest {
+        class RenewingDevices : DeviceIdentitySource {
+            var generation = 0
+            val renewals = mutableListOf<String>()
+            var current = DeviceSnapshot(identity, DeviceProfile.DEFAULT, cdid = "test-cdid")
+            override fun snapshot(): DeviceSnapshot = current
+            override suspend fun ensure(): DeviceSnapshot = current
+            override suspend fun renew(reason: String): DeviceSnapshot {
+                renewals += reason
+                generation++
+                current = DeviceSnapshot(
+                    DeviceIdentity("712345678901234567$generation", "812345678901234567$generation"),
+                    DeviceProfile.DEFAULT,
+                    cdid = "test-cdid",
+                )
+                return current
+            }
+        }
+        val devices = RenewingDevices()
+        val transport = FakeTransport { throw UpstreamError.EmptyBody() }
+        val repo = ContentRepository(transport, devices, DecoderCapabilities { true })
+
+        assertFailsWith<UpstreamError.EmptyBody> { repo.stream("123", 720) }
+
+        assertEquals("每台设备 2 次尝试、换 2 台（共 3 台）", 6, transport.urls.size)
+        assertEquals(listOf("playback-empty", "playback-empty"), devices.renewals)
+        val ids = transport.urls.map { Regex("device_id=(\\d+)").find(it)!!.groupValues[1] }
+        assertEquals(
+            "同一设备连续两次，换设备后换新 device_id",
+            listOf(identity.deviceId, identity.deviceId, "7123456789012345671", "7123456789012345671", "7123456789012345672", "7123456789012345672"),
+            ids,
+        )
+        assertTrue("URL 与签名器一起换到新身份", transport.urls[2].contains("iid=8123456789012345671"))
+    }
+
+    /** 换不了设备（固定身份 / 注册失败）：同设备 2 次后如实上抛空体。 */
+    @Test
+    fun emptyBodyStopsWhenRenewIsUnavailable() = runTest {
         val repo = repository { throw UpstreamError.EmptyBody() }
 
         assertFailsWith<UpstreamError.EmptyBody> { repo.stream("123", 720) }
 
-        assertEquals("空体不该换端点", 1, transport!!.urls.size)
-    }
-
-    @Test
-    fun streamRequestCarriesTheSingleVideoIdBody() {
-        // FakeTransport 不暴露 body；这里用端点表直接验形状（body 只认 video_id 单值）
-        val body = String(Endpoints["videoModel"].resolvedBody(mapOf("vid" to "123"))!!)
-        assertTrue(body.contains(""""video_id":"123""""))
-        assertFalse(body.contains("mixed_video_id_map"))
+        assertEquals("换不了设备就只试同设备 2 次", 2, transport!!.requests.size)
     }
 
     @Test

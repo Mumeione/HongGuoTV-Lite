@@ -20,13 +20,12 @@ class EndpointsTest {
     fun bundledTableLoads() {
         assertEquals(
             setOf(
-                "deviceRegister", "suggest", "seasonLine", "detail", "siteSearch",
-                "videoModel", "videoMultiPlayer",
+                "deviceRegister", "suggest", "seasonLine", "detail", "siteSearch", "videoMultiPlayer",
             ),
             Endpoints.all.keys,
         )
         assertEquals(
-            setOf("content", "stream", "reading", "api5", "site", "log"),
+            setOf("content", "reading", "api5", "site", "log"),
             Endpoints.hosts.keys,
         )
     }
@@ -51,18 +50,18 @@ class EndpointsTest {
     @Test
     fun baseIsResolvedFromHostAndPath() {
         assertEquals(
-            "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/",
-            Endpoints["videoModel"].base,
-        )
-        assertEquals(
             "https://api5-normal-sinfonlinea.fqnovel.com/novel/player/video_detail/v1/",
             Endpoints["detail"].base,
+        )
+        assertEquals(
+            "https://reading.snssdk.com/novel/player/multi_video_model/player/v1",
+            Endpoints["videoMultiPlayer"].base,
         )
     }
 
     @Test
     fun contentEndpointsShareTheDeviceProfile() {
-        listOf("seasonLine", "detail", "videoModel").forEach { id ->
+        listOf("seasonLine", "detail").forEach { id ->
             val endpoint = Endpoints[id]
             assertEquals("$id 用完整套件", SignerKind.FULL, endpoint.signer)
             assertEquals("$id 并入公共设备常量", QueryProfile.DEVICE, endpoint.queryProfile)
@@ -151,13 +150,13 @@ class EndpointsTest {
     @Test
     fun batchStreamEndpointUsesReadingWithApi5Fallback() {
         val endpoint = Endpoints["videoMultiPlayer"]
-        assertEquals("走完整套件", SignerKind.FULL, endpoint.signer)
-        assertEquals("并入公共设备常量", QueryProfile.DEVICE, endpoint.queryProfile)
+        assertEquals("走播放 V5 签名", SignerKind.V5, endpoint.signer)
+        assertEquals("公共参数由 V5 固定顺序自建，不走 VendorConstants", QueryProfile.NONE, endpoint.queryProfile)
         assertEquals("是 POST", HttpMethod.POST, endpoint.method)
         assertTrue("body 由调用方给", endpoint.binary)
         assertNull("没有 body 模板", endpoint.bodyTemplate)
         assertTrue("要 gzip", endpoint.gzipBody)
-        assertTrue("query 为空（参数全在 body 里）", endpoint.query.isEmpty())
+        assertTrue("表内 query 为空（29 项固定参数由 V5 签名器自建）", endpoint.query.isEmpty())
         assertTrue("主 host 是 reading：${endpoint.base}", endpoint.base.startsWith("https://reading.snssdk.com/"))
         val fallback = endpoint.onFallbackHost()
         assertTrue(

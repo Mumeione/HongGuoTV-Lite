@@ -19,6 +19,7 @@ import com.hongguotv.core.port.needsNewDevice
 import com.hongguotv.core.protocol.Fields
 import com.hongguotv.core.protocol.FullSuiteSigner
 import com.hongguotv.core.protocol.PlainSigner
+import com.hongguotv.core.protocol.PlaybackV5Signer
 import com.hongguotv.core.protocol.SignedRequest
 import com.hongguotv.core.protocol.SignerRegistry
 import com.hongguotv.lite.data.diagnostics.stageTimed
@@ -88,6 +89,7 @@ class ContentRepository(
         userAgent = { applied?.profile?.userAgent },
         diagnostics = diagnostics,
         clock = clock,
+        renewDevice = ::renewDevice,
     )
 
     init {
@@ -108,17 +110,30 @@ class ContentRepository(
                     snapshot.cdid,
                     snapshot.klinkEgdi,
                 ),
+                PlaybackV5Signer(
+                    snapshot.identity,
+                    snapshot.profile,
+                    snapshot.cookies,
+                    snapshot.cdid,
+                ),
                 PlainSigner(snapshot.profile),
             ),
         )
     }
 
+    /** 取流空体时换设备：注册下一套档案并把新身份灌进签名器；失败返回 false（旧身份仍可用）。 */
+    private suspend fun renewDevice(reason: String): Boolean {
+        val renewed = devices.renew(reason) ?: return false
+        apply(renewed)
+        return true
+    }
+
     /**
      * 带设备注册的请求：先确保有身份，再执行。
      *
-     * **只有平台明确要求换设备（263175 / 263176）才 renew 并重试一次**。空体与限流码都不换：
-     * 前者是流量画像问题，一集一换只会把设备数刷起来；后者等几秒就好（退避在
-     * [StreamResolver] 里）。换新本身还有冷却（见 `DeviceSession.renew`）。
+     * **只有平台明确要求换设备（263175 / 263176）才 renew 并重试一次**。空体不在这里换：
+     * 取流空体由 [StreamResolver] 按"同设备重签 1 次 → 换设备 ≤2 次"处理；限流等几秒就好
+     * （退避在 [StreamResolver] 里）。
      */
     private suspend fun <T> withDevice(action: suspend () -> T): T {
         apply(devices.ensure())
@@ -255,8 +270,6 @@ class ContentRepository(
             )
             Detail(series, vids.mapIndexed { index, vid -> Episode(vid, index) })
         }
-        // 批量取流要"当前 + 后续两集"：顺序表只有详情有这个信息，落在这里给 stream 用
-        streams.rememberOrder(detail.series.id, detail.episodes.map { it.vid })
         diagnostics.event("detail.loaded", mapOf("episodes" to detail.episodes.size, "season" to detail.series.season))
         return detail
     }

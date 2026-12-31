@@ -3,7 +3,6 @@
   "note": "上游协议形状的唯一事实来源。改端点、改参数、改静态 body、改变签名策略，都只改这个文件（dynamic body 例外：它由 core/protocol/MultiVideoRequest.kt 生成，端点这里只声明 binary + gzip）。Kotlin 侧由 protocol/Endpoints.kt 读取。query 用数组而不是对象：签名覆盖 query 的字节顺序，顺序是协议的一部分，不能被 JSON 对象的重排吞掉。模板里的 $name 全部是占位符（path/query/body 通用），body 中不要出现字面量 $；path 占位符的值要求调用方已按 urlEncode 编码，query 占位符由 PlainSigner 统一编码、调用方传原文。fallbackHost 只在主 host 连不通时启用（path/query 不变，签名按换后的 URL 重算）；gzip 的压缩/stub 顺序、headers 与 fallbackHost 的口径见 PROTOCOL.md。",
   "hosts": {
     "content": "https://api5-normal-sinfonlinea.fqnovel.com",
-    "stream": "https://api5-normal-sinfonlineb.fqnovel.com",
     "reading": "https://reading.snssdk.com",
     "api5": "https://api5-normal.fqnovel.com",
     "site": "https://hongguoduanju.com",
@@ -109,27 +108,17 @@
       ],
       "note": "官网 2026-10-23 起换 React SPA，SSR 的 _ROUTER_DATA 整个不再下发；这是页面自己调的接口（HTML 里 search.*.js）。page 有效、一页固定 10 条，totalPages 可达 21。keyword 传原文，编码由 PlainSigner 统一做。"
     },
-    "videoModel": {
-      "host": "stream",
-      "path": "/novel/player/video_model/v1/",
-      "method": "POST",
-      "signer": "full",
-      "queryProfile": "device",
-      "query": [],
-      "body": "{\"video_id\":\"$vid\",\"biz_param\":{\"detail_page_version\":0,\"device_level\":3,\"disable_digg_stat\":false,\"need_all_video_definition\":true,\"need_mp4_align\":false,\"use_os_player\":false,\"use_server_dns\":false,\"video_platform\":1024}}",
-      "note": "旧的单 vid 取流端点（551 签名）：2026-11-16 起被 V5 取代，随时删；保留到取流链路重写时一并移除。"
-    },
     "videoMultiPlayer": {
       "host": "reading",
       "fallbackHost": "api5",
       "path": "/novel/player/multi_video_model/player/v1",
       "method": "POST",
-      "signer": "full",
-      "queryProfile": "device",
+      "signer": "v5",
+      "queryProfile": "none",
       "binary": true,
       "gzip": true,
       "query": [],
-      "note": "播放取流（批量 vid，官方主通道）。body 形状与解析口径见 PROTOCOL.md「取流」；响应 data 的 key 是 vid 本身。"
+      "note": "播放取流（V5 单 vid，官方主通道）：29 项固定 query（无 ts）、gzip body（device_level=1）、只发 V5 四头，见 PROTOCOL.md「取流」；响应 data 的 key 是 vid 本身。"
     }
   }
 }

@@ -42,7 +42,9 @@ class EndpointSigningTest {
         val direct = crypto().sign(endpoint.base, legacyContentValues(), endpoint.resolvedBody(values))
 
         assertEquals(direct.url, viaTable.url)
-        assertEquals(direct.headers, viaTable.headers)
+        // x-medusa 的 field 15 计数每次签名递增（真机语义），两次调用不会逐字节相同
+        assertEquals(direct.headers - "x-medusa", viaTable.headers - "x-medusa")
+        assertTrue(viaTable.headers.getValue("x-medusa").isNotEmpty())
         assertArrayEquals(direct.body!!, viaTable.body!!)
         assertEquals("detail 是 POST", HttpMethod.POST, viaTable.method)
     }
@@ -81,22 +83,13 @@ class EndpointSigningTest {
     }
 
     @Test
-    fun videoModelBodyUsesTheSingleVideoIdShape() {
-        val body = String(Endpoints["videoModel"].resolvedBody(mapOf("vid" to vid))!!)
-        assertEquals(
-            """{"video_id":"$vid","biz_param":{"detail_page_version":0,"device_level":3,"disable_digg_stat":false,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024}}""",
-            body,
-        )
-        assertTrue("新路由只认 video_id 单值", !body.contains("mixed_video_id_map"))
-    }
-
-    @Test
     fun registryDispatchesByEndpointDeclaration() {
-        val registry = SignerRegistry(listOf(fullSuite(), PlainSigner()))
+        val playback = PlaybackV5Signer(DeviceIdentity.LEGACY, DeviceProfile.SIGNING_SAMPLE)
+        val registry = SignerRegistry(listOf(fullSuite(), playback, PlainSigner()))
         assertEquals(SignerKind.FULL, registry.forEndpoint("detail").kind)
         assertEquals(SignerKind.NONE, registry.forEndpoint("suggest").kind)
         assertEquals(SignerKind.FULL, registry.forEndpoint("seasonLine").kind)
-        assertEquals(SignerKind.FULL, registry.forEndpoint("videoModel").kind)
+        assertEquals(SignerKind.V5, registry.forEndpoint("videoMultiPlayer").kind)
     }
 
     @Test

@@ -109,67 +109,38 @@ class DeviceSessionTest {
     }
 
     @Test
-    fun `a second renew is refused inside the cooldown window`() = runTest {
-        var now = 1_000_000L
+    fun `every renew rotates to the next tablet without a cooldown`() = runTest {
         val transport = RegisterTransport()
-        val devices = session(ValidatingMemoryStore(), transport) { now }
-        devices.ensure()
-        assertEquals(1, transport.calls)
-
-        // 第一次被风控：允许换一台（否则这台设备会一直空体）
-        now += 60 * 60 * 1000L
-        assertNotNull(devices.renew("EmptyBody"))
-        assertEquals(2, transport.calls)
-
-        // 冷却期内再失败：不能再注册（一失败就换 = 注册风暴）
-        now += 60 * 60 * 1000L
-        assertNull(devices.renew("EmptyBody"))
-        assertEquals("12 小时内最多换一次", 2, transport.calls)
-    }
-
-    @Test
-    fun `renew after the cooldown rotates to the next tablet`() = runTest {
-        var now = 1_000_000L
-        val transport = RegisterTransport()
-        val devices = session(ValidatingMemoryStore(), transport) { now }
+        val devices = session(ValidatingMemoryStore(), transport)
         val first = devices.ensure()
+        assertEquals(1, transport.calls)
 
-        now += DeviceSession.RENEW_COOLDOWN_MS + 1
-        val renewed = devices.renew("EmptyBody")
-        assertNotNull(renewed)
+        // 2026-12 起没有 12 小时冷却：空体场景由取流层限次（同设备 2 次 → 换设备 ≤2 次）
+        val second = devices.renew("EmptyBody")
+        assertNotNull(second)
         assertEquals(2, transport.calls)
-        assertEquals("换新要轮换机型，不能还是同一台", DeviceProfile.of(1), renewed!!.profile)
-        assertEquals("首次注册时间保留", first.registeredAt, renewed.registeredAt)
-        assertEquals("换新必须拿到一对新身份", DeviceIdentity("4175314086266700", "4175314086270796"), renewed.identity)
+        assertEquals("换新要轮换机型，不能还是同一台", DeviceProfile.of(1), second!!.profile)
+        assertEquals("首次注册时间保留", first.registeredAt, second.registeredAt)
+        assertEquals("换新必须拿到一对新身份", DeviceIdentity("4175314086266700", "4175314086270796"), second.identity)
 
-        // 再换一次 → 第三份档案
-        now += DeviceSession.RENEW_COOLDOWN_MS + 1
-        assertEquals(DeviceProfile.of(2), devices.renew("EmptyBody")?.profile)
+        val third = devices.renew("EmptyBody")
+        assertNotNull(third)
+        assertEquals(3, transport.calls)
+        assertEquals("再换一次 → 第三份档案", DeviceProfile.of(2), third!!.profile)
     }
 
     @Test
-    fun `manual re-register ignores the cooldown that blocks renew`() = runTest {
-        var now = 1_000_000L
+    fun `manual re-register shares the renew path and rotates the profile`() = runTest {
+        val now = 1_000_000L
         val transport = RegisterTransport()
         val devices = session(ValidatingMemoryStore(), transport) { now }
         devices.ensure()
         assertEquals(1, transport.calls)
 
-        // 风控自动换新用掉这一次机会
-        now += 60 * 60 * 1000L
-        assertNotNull(devices.renew("EmptyBody"))
-        assertEquals(2, transport.calls)
-
-        // 冷却期内自动换新被拒——这正是"用户点重试永远没用"的原因
-        now += 60 * 60 * 1000L
-        assertNull(devices.renew("EmptyBody"))
-        assertEquals(2, transport.calls)
-
-        // 但「重新注册」是用户明确按下的：冷却挡不住它
         assertTrue(devices.reRegister())
-        assertEquals(3, transport.calls)
-        assertEquals("换新仍要轮换机型", DeviceProfile.of(2), devices.snapshot()!!.profile)
-        assertEquals("renewedAt 照常刷新，之后的自动换新继续按 12 小时节流", now, devices.snapshot()!!.renewedAt)
+        assertEquals(2, transport.calls)
+        assertEquals("换新仍要轮换机型", DeviceProfile.of(1), devices.snapshot()!!.profile)
+        assertEquals("renewedAt 照常刷新", now, devices.snapshot()!!.renewedAt)
     }
 
     @Test
@@ -216,7 +187,6 @@ class DeviceSessionTest {
         val devices = session(store, good) { now }
         val first = devices.ensure()
 
-        now += DeviceSession.RENEW_COOLDOWN_MS + 1
         val rejecting = RegisterTransport(bodyFor = { """{"device_id":0,"install_id":0}""" })
         val failing = DeviceSession(store, rejecting, clock = { now })
         // 新实例从盘上读到的仍是旧身份；换新失败时必须保留它

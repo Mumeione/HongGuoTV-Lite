@@ -42,117 +42,63 @@ internal class StreamResolver(
     private val userAgent: () -> String? = { null },
     private val diagnostics: DiagnosticsPort = SilentDiagnostics,
     private val clock: () -> Long = System::currentTimeMillis,
+    /**
+     * 空体换设备：丢弃当前身份并注册下一套档案（成功后 ContentRepository 会刷新签名器）。
+     * 返回 false = 没换成（注册被退避挡住/失败），调用方按空体失败上抛。
+     */
+    private val renewDevice: suspend (String) -> Boolean = { false },
 ) {
 
-    private data class StreamKey(val vid: String, val maxHeight: Int)
-
-    private data class CachedStream(val info: StreamInfo, val expiresAt: Long)
-
-    /** 取流结果缓存。只存"同批里带回来的其它集"，当前请求的那一集不进缓存。 */
-    private val cache = LinkedHashMap<StreamKey, CachedStream>()
-
-    /** 最近几部剧的分集顺序：批量请求靠它凑"当前 + 后续两集"。 */
-    private val orders = LinkedHashMap<String, List<String>>()
-
-    @Volatile
-    private var failures = 0
-
-    @Volatile
-    private var disabledUntil = 0L
-
-    /** 详情解析完把顺序表交进来（批量凑集只有这一个来源）。 */
-    fun rememberOrder(seriesId: String, vids: List<String>) {
-        if (vids.isEmpty()) return
-        synchronized(orders) {
-            orders.remove(seriesId)
-            orders[seriesId] = vids
-            while (orders.size > EPISODE_ORDER_LIMIT) {
-                val eldest = orders.keys.firstOrNull() ?: break
-                orders.remove(eldest)
-            }
-        }
-    }
-
+    /**
+     * 取流主路（V5，单 vid）：同上设备连续两次 200 空体才换设备，换最多 2 台；
+     * 其它错误按原分类上抛（限流由 [sendWithRetry] 退避、网络失败换备源一次）。
+     *
+     * 这里不再有批量凑集/结果缓存/旧端点回退：V5 一次只发当前一集，每集一条请求；
+     * 片尾预取由 [EpisodePrefetcher] 独立调用本方法完成。
+     */
     suspend fun stream(vid: String, maxHeight: Int): StreamInfo {
         require(SeriesIds.ID.matches(vid)) { "剧集 id 无效：$vid" }
-        cached(vid, maxHeight)?.let {
-            diagnostics.event("stream.cache_hit", mapOf("height" to maxHeight))
-            return it
-        }
-        if (clock() < disabledUntil) return legacy(vid, maxHeight)
-        return try {
-            multi(vid, maxHeight).also { failures = 0 }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: UpstreamError) {
-            if (!isEndpointTrouble(error)) {
-                // 风控要能从日志里认出来：空体没有 code，风控码有
-                diagnostics.event(
-                    "stream.multi_risk",
-                    mapOf("reason" to error.javaClass.simpleName, "code" to (error as? UpstreamError.RiskControl)?.code),
-                )
-                throw error
+        var resets = 0
+        while (true) {
+            var lastEmpty: UpstreamError.EmptyBody? = null
+            for (attempt in 0 until SAME_DEVICE_ATTEMPTS) {
+                if (attempt > 0) delay(RETRY_DELAY_MS)
+                try {
+                    return fetch(vid, maxHeight)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (empty: UpstreamError.EmptyBody) {
+                    lastEmpty = empty
+                    diagnostics.event("stream.empty", mapOf("attempt" to attempt + 1, "resets" to resets))
+                }
             }
-            if (error !is UpstreamError.Network) failures++
-            diagnostics.event(
-                "stream.multi_failed",
-                mapOf("reason" to error.javaClass.simpleName, "streak" to failures),
-            )
-            if (failures >= STICKY_FAILURES) {
-                disabledUntil = clock() + STICKY_MS
-                diagnostics.event("stream.multi_disabled", mapOf("ms" to STICKY_MS))
-            }
-            legacy(vid, maxHeight)
+            if (resets >= MAX_DEVICE_RESETS) throw lastEmpty!!
+            resets++
+            if (!renewDevice("playback-empty")) throw lastEmpty!!
+            diagnostics.event("stream.device_reset", mapOf("reset" to resets))
         }
     }
 
-    /** 端点级问题才回退；429 是限流（退避后仍失败也不该换端点）。 */
-    private fun isEndpointTrouble(error: UpstreamError): Boolean = when (error) {
-        is UpstreamError.Shape, is UpstreamError.Network -> true
-        is UpstreamError.HttpStatus -> !StreamRetry.isRateLimited(error.code)
-        else -> false
-    }
-
-    /**
-     * 批量端点：当前 vid + 顺序表里的后续两集一次取回（凑不出就只发自己）。
-     * 响应里其它集能直接解析的一并进缓存——片尾预取因此不必再发一次签名请求。
-     */
-    private suspend fun multi(vid: String, maxHeight: Int): StreamInfo {
-        val batch = batchFor(vid)
-        val scene = MultiVideoRequest.SCENE_PLAYER
-        val envelope = fetchEnvelope(
-            MultiVideoRequest.endpointId(scene),
-            emptyMap(),
-            MultiVideoRequest.body(batch, scene),
-        )
-        val data = envelope.optJSONObject(Fields.Envelope.DATA) ?: throw UpstreamError.Shape("data")
-        val entry = diagnostics.stageTimed(DiagnosticsPort.Stage.PARSE, "stream.multi") {
-            Parsers.multiEntry(data, vid)
-        }
-        val info = parseEntry(entry, maxHeight, diagnostics)
-        diagnostics.event("stream.multi_ok", mapOf("buckets" to data.length(), "batch" to batch.size))
-        warmBatch(data, maxHeight, skip = vid)
-        return info
-    }
-
-    /** 主 host 连不通时换备源重签一次；HTTP 错不换（换 host 解决不了端点语义问题）。 */
-    private suspend fun fetchEnvelope(
-        endpointId: String,
-        values: Map<String, String>,
-        body: ByteArray?,
-    ): JSONObject {
-        val endpoint = Endpoints[endpointId]
+    /** 发一次 V5 取流（主 host 连不通时换备源重签一次；HTTP 错不换）。 */
+    private suspend fun fetch(vid: String, maxHeight: Int): StreamInfo {
+        val endpoint = Endpoints[MultiVideoRequest.endpointId(MultiVideoRequest.SCENE_PLAYER)]
+        val body = MultiVideoRequest.body(vid)
         // 主备共用一份退避预算：换 host 不等于重新获得 10 秒
         val budget = RetryBudget()
-        return try {
-            sendWithRetry(sign(endpoint, values, body), endpointId, budget)
+        val envelope = try {
+            sendWithRetry(sign(endpoint, emptyMap(), body), endpoint.id, budget)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (network: UpstreamError.Network) {
             val alternate = endpoint.onFallbackHost() ?: throw network
-            diagnostics.event("stream.host_fallback", mapOf("endpoint" to endpointId))
-            sendWithRetry(sign(alternate, values, body), endpointId, budget)
+            diagnostics.event("stream.host_fallback", mapOf("endpoint" to endpoint.id))
+            sendWithRetry(sign(alternate, emptyMap(), body), endpoint.id, budget)
         }
+        val data = envelope.optJSONObject(Fields.Envelope.DATA) ?: throw UpstreamError.Shape("data")
+        val entry = diagnostics.stageTimed(DiagnosticsPort.Stage.PARSE, "stream.multi") {
+            Parsers.multiEntry(data, vid)
+        }
+        return parseEntry(entry, maxHeight, diagnostics)
     }
 
     /**
@@ -210,6 +156,7 @@ internal class StreamResolver(
         }
     }
 
+
     /**
      * 桶 → 流信息。桶内自带 `video_list` 时直接用它（批量端点就是这样），
      * 没有时才走 `fallback_api` 二跳；只有 `dynamic_video_list` 的 DASH 形态单独报出来。
@@ -243,20 +190,6 @@ internal class StreamResolver(
                     .optJSONObject(Fields.Stream.VIDEO_INFO)?.optJSONObject(Fields.Envelope.DATA)
             }.getOrNull() ?: throw UpstreamError.Shape("video_info.data")
         }
-    }
-
-    /**
-     * 旧的单 vid 端点：批量端点粘住后的回退路径，**保持 1.0.3 的行为**（单次请求、不重试、不换 host）。
-     * 批量端点刚失败时再打一串重发请求，只会把限流弄得更糟。
-     */
-    private suspend fun legacy(vid: String, maxHeight: Int): StreamInfo {
-        val raw = http.text(sign(Endpoints["videoModel"], mapOf("vid" to vid), null))
-        val entry = diagnostics.stageTimed(DiagnosticsPort.Stage.PARSE, "stream.model") {
-            val envelope = runCatching { JSONObject(raw) }.getOrElse { throw UpstreamError.Shape("body") }
-            Envelopes.failure(envelope)?.let { throw it }
-            envelope.optJSONObject(Fields.Envelope.DATA) ?: throw UpstreamError.Shape("data")
-        }
-        return parseEntry(entry, maxHeight, diagnostics)
     }
 
     /** 一档都不落的解析尾巴：编码过滤、选档、地址解密、内容密钥。 */
@@ -359,85 +292,14 @@ internal class StreamResolver(
 
     private val QualityRow.codec: VideoCodec? get() = Parsers.videoCodec(codecType)
 
-    // ---------- 缓存与凑集 ----------
-
-    /**
-     * 同批里的其它集直接解析进缓存；需要二跳的跳过（留给真请求），并记一条 partial，
-     * 免得"预取没合并"这件事在日志里看不出来。
-     */
-    private fun warmBatch(data: JSONObject, maxHeight: Int, skip: String) {
-        var cached = 0
-        var skipped = 0
-        data.keys().forEach { other ->
-            if (other == skip) return@forEach
-            if (cached(other, maxHeight) != null) return@forEach
-            val entry = data.optJSONObject(other) ?: return@forEach
-            val model = runCatching { Parsers.videoModel(entry) }.getOrNull() ?: return@forEach
-            val rows = Parsers.qualityRowsFromInfo(model)
-            if (rows.isEmpty()) {
-                skipped++
-                return@forEach
-            }
-            val info = runCatching { toStreamInfo(model, rows, maxHeight, SilentDiagnostics) }.getOrNull()
-                ?: return@forEach
-            put(other, maxHeight, info, expireAt(entry))
-            cached++
-        }
-        if (cached > 0) diagnostics.event("stream.batch_ready", mapOf("cached" to cached))
-        if (skipped > 0) diagnostics.event("stream.batch_partial", mapOf("skipped" to skipped))
-    }
-
-    /** 缓存的硬上限是「5 分钟」与「桶级 expire_time」取小：地址过期的风险不由 TTL 独自承担。 */
-    private fun expireAt(entry: JSONObject): Long {
-        val expireSeconds = entry.optLong(Fields.Stream.EXPIRE_TIME, 0L)
-        val upper = clock() + STREAM_CACHE_MS
-        return if (expireSeconds <= 0L) upper else minOf(upper, expireSeconds * 1000)
-    }
-
-    private fun cached(vid: String, maxHeight: Int): StreamInfo? = synchronized(cache) {
-        val key = StreamKey(vid, maxHeight)
-        val hit = cache.remove(key) ?: return null
-        if (hit.expiresAt <= clock()) return null
-        cache[key] = hit
-        hit.info
-    }
-
-    private fun put(vid: String, maxHeight: Int, info: StreamInfo, expiresAt: Long) {
-        synchronized(cache) {
-            cache[StreamKey(vid, maxHeight)] = CachedStream(info, expiresAt)
-            while (cache.size > STREAM_CACHE_LIMIT) {
-                val eldest = cache.keys.firstOrNull() ?: break
-                cache.remove(eldest)
-            }
-        }
-    }
-
-    private fun seriesContaining(vid: String): String? =
-        orders.entries.firstOrNull { vid in it.value }?.key
-
-    private fun batchFor(vid: String): List<String> = synchronized(orders) {
-        val order = seriesContaining(vid)?.let(orders::get) ?: return listOf(vid)
-        val at = order.indexOf(vid)
-        order.subList(at, minOf(at + BATCH_SIZE, order.size)).toList()
-    }
-
     private companion object {
-        /** 批量取流一次带几集：官方样本是"当前 + 后续"，最多 3 个（含自己）。 */
-        const val BATCH_SIZE = 3
+        /** 同一设备连续两次 200 空体才换设备（openhongguo ResolvePlayback：2 次尝试、间隔 300ms）。 */
+        const val SAME_DEVICE_ATTEMPTS = 2
 
-        /** 缓存时长上限。上游地址本身约 6 小时有效，这里只是"预取到播放"的过渡窗口。 */
-        const val STREAM_CACHE_MS = 5 * 60 * 1000L
+        /** 同设备两次尝试之间的间隔（openhongguo media.go：sleep 300ms）。 */
+        const val RETRY_DELAY_MS = 300L
 
-        /** 缓存最多几条：一集一条，够覆盖片尾预取的两三集。 */
-        const val STREAM_CACHE_LIMIT = 8
-
-        /** 记住最近几部剧的分集顺序（切来切去时不必重新进详情）。 */
-        const val EPISODE_ORDER_LIMIT = 3
-
-        /** 连续几次端点级失败后回退并粘住旧端点；网络抖动不计入。 */
-        const val STICKY_FAILURES = 2
-
-        /** 粘住时长：够走完一次真机排查，又不至于把故障状态带过整个会话。 */
-        const val STICKY_MS = 10 * 60 * 1000L
+        /** 一次取流最多换 2 台设备（openhongguo Options.DeviceResets 默认 2）。 */
+        const val MAX_DEVICE_RESETS = 2
     }
 }

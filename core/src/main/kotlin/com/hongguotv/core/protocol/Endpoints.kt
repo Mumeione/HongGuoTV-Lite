@@ -10,8 +10,11 @@ fun urlEncode(value: String): String =
 
 /** 端点用哪套签名。两套的 query 组成与头集合完全不同，混用会被风控判为异常并返回 200 空体。 */
 enum class SignerKind(val id: String) {
-    /** 完整套件：x-gorgon + x-helios + x-medusa + x-ladon + x-argus，query 含 ts。 */
+    /** 完整套件：x-gorgon + x-helios + x-medusa + x-ladon + x-argus，query 含 ts（V5 签名族）。 */
     FULL("full"),
+
+    /** 播放 V5：29 项固定 query（无 ts）、gzip body、只发 V5 四头，不带 argus/ladon/gorgon。 */
+    V5("v5"),
 
     /** 无签名（官网 SSR）：不带任何签名头，风控只看 UA 与请求频率。 */
     NONE("none");

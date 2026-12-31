@@ -1,22 +1,17 @@
 package com.hongguotv.core.protocol
 
-import org.json.JSONArray
-import org.json.JSONObject
-
 /**
- * 批量取流的请求体（`multi_video_model/player|preload`）。
+ * 播放取流的请求体（V5 单 vid，`multi_video_model/player/v1`）。
  *
- * body 拼不出模板（vid 列表随当前集变化），所以端点表里声明 `binary: true`，
- * 由这里生成字节，再交给 `RequestSigner.signWithBody` 压缩与签名——**压缩不在调用方做**。
+ * body 由调用方拼（`binary: true`），签名器 [PlaybackV5Signer] 负责 gzip 与 `x-ss-stub`——
+ * 压缩不在调用方做，签名与 stub 覆盖的是实际发出的压缩字节。
  *
- * 形状按 2026-10-30 GP 抓包逐字复刻（字段顺序也是照抄的）；协议口径见 PROTOCOL.md「取流」。
+ * 字段序与 openhongguo 0.4.2 `PlaybackV5Body` 一致。`device_level=1` 是关键：
+ * 设 3 会让服务端把 1080p 以下码流换成 bytevc2（2026-11-18 实测），本项目的解码链解不了。
  */
 object MultiVideoRequest {
 
     const val SCENE_PLAYER = "player"
-
-    /** 请求侧的内容类型分组：短剧。官方样本里还会出现 `1001`（另一内容类型），与我们无关。 */
-    private const val SHORT_PLAY_BUCKET = "1004"
 
     /** 端点表里的 id，调用方不必记字符串。 */
     fun endpointId(scene: String): String = when (scene) {
@@ -24,26 +19,14 @@ object MultiVideoRequest {
         else -> throw IllegalArgumentException("未知取流场景：$scene")
     }
 
-    /** gzip 之前的明文 body；压缩由签名器按端点声明完成。 */
-    fun body(vids: List<String>, scene: String): ByteArray {
-        require(vids.isNotEmpty()) { "批量取流至少要一个 vid" }
-        require(vids.all { it.isNotBlank() }) { "批量取流不接受空 vid" }
-        val biz = JSONObject().apply {
-            put("detail_page_version", 0)
-            put("device_level", 3)
-            put("disable_digg_stat", false)
-            put("disable_video_relate_book", false)
-            put("need_all_video_definition", true)
-            put("need_mp4_align", false)
-            put("use_os_player", false)
-            put("use_server_dns", true)
-            put("use_server_dns_scene", "cold_start_stage")
-            put("video_platform", 1024)
-        }
-        return JSONObject().apply {
-            put("biz_param", biz)
-            put("dr_scene", scene)
-            put("mixed_video_id_map", JSONObject().put(SHORT_PLAY_BUCKET, JSONArray(vids)))
-        }.toString().toByteArray(Charsets.UTF_8)
+    /** 明文 body（单 vid，固定字节序）。 */
+    fun body(vid: String): ByteArray {
+        require(vid.isNotBlank()) { "取流 vid 不能为空" }
+        return (
+            "{\"biz_param\":{\"detail_page_version\":0,\"device_level\":1,\"disable_digg_stat\":false," +
+                "\"disable_video_relate_book\":false,\"need_all_video_definition\":true,\"need_mp4_align\":false," +
+                "\"use_os_player\":false,\"use_server_dns\":false,\"video_platform\":1024}," +
+                "\"mixed_video_id_map\":{\"1004\":[\"$vid\"]},\"dr_scene\":\"player\"}"
+            ).toByteArray(Charsets.UTF_8)
     }
 }
