@@ -109,7 +109,12 @@ data class FavoriteEntry(
 
 enum class FavoriteStatus { UP_TO_DATE, NEW_SEASON, UNCHECKED, FAILED }
 
-enum class ContentFilter { ALL, SHORT, COMIC }
+/**
+ * 搜索片库：只剩两档。App 搜索把漫剧与 AI 剧拆成两类、又各有交叉（AI 剧同样是 content_type=1004），
+ * 三档时用户分不清「漫剧」含不含 AI 剧（2026-12-31 维护者实测拍板）；
+ * 只保留「全部」与「真人剧」，默认全部。
+ */
+enum class ContentFilter { ALL, SHORT }
 
 enum class FrameMode { FIT, ZOOM, FILL }
 
@@ -124,22 +129,21 @@ data class Settings(
 )
 
 /**
- * 搜索结果。字段语义不同，用类型名写清楚，不靠注释：
- * - [items]：**当前这一页**已按筛选处理好的展示序（UI 直接用）
- * - [page] / [totalPages] / [totalCount]：官网搜索的分页事实。上游一页固定 10 条，
- *   与界面"两行 10 张"的口径一致；[totalCount] 为 0 表示上游没给总数。
+ * 搜索结果一页。
+ * - [items]：这一页已解析好的条目（界面按 10 张一页再切窗口）
+ * - [page]：端口页号（从 1 起）
+ * - [hasMore]：上游是否还有下一页
  *
- * 分页为什么在端口上而不是界面里：官网搜索**服务端分页**（`page` 参数有效），
- * 界面自己做"假分页"只能翻到客户端手里那 10 条，翻不出第 2 页。
+ * App 搜索按 `offset` 游标翻页，**不返回总页数/总条数**：翻页必须带着上一页下发的
+ * `search_id` / `passback`，所以端口层要求"第 N 页之前先取过第 N-1 页"；
+ * 会话失效会抛 [com.hongguotv.core.port.UpstreamError.SearchSessionExpired]。
  *
- * 季线不在这里：搜索卡没有 `albumId`，按标题算出的"季线"既不全也不可信
- * （实测魏家 10 季只能算出 4 季）。要完整季线一律走 `ContentPort.seasons`。
+ * 季线不在这里：搜索卡没有 `albumId`，按标题算出的"季线"既不全也不可信。
+ * 要完整季线一律走 `ContentPort.seasons`。
  */
 data class SearchResult(
     val items: List<Series>,
     val page: Int = 1,
-    val totalPages: Int = 1,
-    val totalCount: Int = 0,
     val hasMore: Boolean = false,
 )
 

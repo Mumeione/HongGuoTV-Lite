@@ -82,7 +82,8 @@ class PrefsLibraryTest {
         assertEquals(720, settings.quality)
         assertEquals(1.5f, settings.speed)
         assertEquals(false, settings.autoNext)
-        assertEquals(ContentFilter.COMIC, settings.filter)
+        // 旧版存过 "comic"（漫剧档）：2026-12-31 起片库只剩「全部 / 真人剧」，读不出的旧值回落默认档
+        assertEquals(ContentFilter.ALL, settings.filter)
         assertEquals(FrameMode.ZOOM, settings.frame)
         assertEquals(2, settings.startupTab)
         assertTrue(settings.seasonSortAsc)

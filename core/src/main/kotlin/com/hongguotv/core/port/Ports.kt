@@ -26,10 +26,14 @@ import com.hongguotv.core.protocol.UpstreamCodes
  * - 不返回"未过滤/已排序不清楚"的集合：语义写进返回类型名。
  */
 
-/** 内容端口：5 个方法。上游的端点、签名、字段、季线排序、介质过滤全部藏在背后。 */
+/** 内容端口：5 个方法。上游的端点、签名、字段、季线排序全部藏在背后。 */
 interface ContentPort {
-    /** 搜索：官网服务端分页，一页 10 条；[page] 从 1 起。 */
+    /**
+     * 搜索：App 内搜索（`/reading/bookapi/search/tab/v`）。[page] 从 1 起；游标分页，
+     * 第 N 页必须先取过第 N-1 页。会话过期/缺失时抛 [UpstreamError.SearchSessionExpired]。
+     */
     suspend fun search(keyword: String, filter: ContentFilter, page: Int = 1): SearchResult
+    /** 联想：App 内搜索联想（`/reading/bookapi/search/suggest/v1/`），输入辅助，失败静默为空。 */
     suspend fun suggest(keyword: String): List<Suggestion>
 
     /** 详情：分集清单以服务端顺序为准。 */
@@ -252,6 +256,12 @@ sealed class UpstreamError(message: String, cause: Throwable? = null) : Exceptio
     class Decrypt(val step: String) : UpstreamError("decrypt $step")
     /** 设备注册失败（被拒或响应没有下发身份）：内容接口按设备放行，没有身份就取不到数据。 */
     class Device(val step: String) : UpstreamError("device $step")
+
+    /**
+     * 搜索翻页会话失效：App 搜索的下一页依赖上一页下发的 `search_id` / `passback`，
+     * 过期或丢了就只能从第 1 页重搜。与网络失败分开，页面据此回到第 1 页而不是报错。
+     */
+    class SearchSessionExpired : UpstreamError("search session expired")
 }
 
 sealed class LocalError(message: String, cause: Throwable? = null) : Exception(message, cause) {

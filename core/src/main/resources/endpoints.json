@@ -1,11 +1,10 @@
 {
-  "version": 6,
-  "note": "上游协议形状的唯一事实来源。改端点、改参数、改静态 body、改变签名策略，都只改这个文件（dynamic body 例外：它由 core/protocol/MultiVideoRequest.kt 生成，端点这里只声明 binary + gzip）。Kotlin 侧由 protocol/Endpoints.kt 读取。query 用数组而不是对象：签名覆盖 query 的字节顺序，顺序是协议的一部分，不能被 JSON 对象的重排吞掉。模板里的 $name 全部是占位符（path/query/body 通用），body 中不要出现字面量 $；path 占位符的值要求调用方已按 urlEncode 编码，query 占位符由 PlainSigner 统一编码、调用方传原文。fallbackHost 只在主 host 连不通时启用（path/query 不变，签名按换后的 URL 重算）；gzip 的压缩/stub 顺序、headers 与 fallbackHost 的口径见 PROTOCOL.md。",
+  "version": 7,
+  "note": "上游协议形状的唯一事实来源。改端点、改参数、改静态 body、改变签名策略，都只改这个文件（dynamic body 例外：它由 core/protocol/MultiVideoRequest.kt 生成，端点这里只声明 binary + gzip）。Kotlin 侧由 protocol/Endpoints.kt 读取。query 用数组而不是对象：签名覆盖 query 的字节顺序，顺序是协议的一部分，不能被 JSON 对象的重排吞掉。模板里的 $name 全部是占位符（path/query/body 通用），body 中不要出现字面量 $；path 占位符的值要求调用方已按 urlEncode 编码，query 占位符由签名器统一编码、调用方传原文。fallbackHost 只在主 host 连不通时启用（path/query 不变，签名按换后的 URL 重算）；gzip 的压缩/stub 顺序、headers 与 fallbackHost 的口径见 PROTOCOL.md。",
   "hosts": {
     "content": "https://api5-normal-sinfonlinea.fqnovel.com",
     "reading": "https://reading.snssdk.com",
     "api5": "https://api5-normal.fqnovel.com",
-    "site": "https://hongguoduanju.com",
     "log": "https://log5-applog-lf.fqnovel.com"
   },
   "endpoints": {
@@ -24,27 +23,60 @@
       ],
       "note": "匿名设备注册：body 是 ttEncrypt(gzip(JSON)) 原始二进制（binary=true，无 body 模板），不带任何签名头。一台设备只发一次；只有被风控才换新（见 data/DeviceSession）。"
     },
-    "suggest": {
-      "host": "site",
-      "path": "/incent_resource/suggestion",
+    "appSearch": {
+      "host": "content",
+      "path": "/reading/bookapi/search/tab/v",
       "method": "GET",
-      "signer": "none",
-      "queryProfile": "none",
+      "signer": "full",
+      "queryProfile": "device",
       "query": [
-        [
-          "app_id",
-          "8662"
-        ],
-        [
-          "query",
-          "$keyword"
-        ],
-        [
-          "count",
-          "10"
-        ]
+        ["query", "$keyword"],
+        ["tab_type", "11"],
+        ["count", "20"],
+        ["offset", "$offset"],
+        ["use_correct", "true"],
+        ["bookshelf_search_plan", "4"],
+        ["search_source", "1"],
+        ["tab_name", "feed"],
+        ["bookstore_tab", "16"],
+        ["user_is_login", "0"]
       ],
-      "note": "官网联想词：免签名、免设备注册、约 70ms。app_id 必填（缺了 500），query 空值也 500；count 有效上限 20。video_data 是卡片，空对象表示只能当查询词。"
+      "note": "App 内搜索「全部」（tab_type=11 综合；匿名只有这一档有数据）。翻页带 offset=上一页 next_offset，并在 query 末尾追加上一页的 search_id + passback（由 ContentRepository 组装，表里只列首页形状）。请求头另加 x-ss-dp: 8662 与 x-reading-request（同样在 ContentRepository 组装）。"
+    },
+    "appSearchShort": {
+      "host": "content",
+      "path": "/reading/bookapi/search/tab/v",
+      "method": "GET",
+      "signer": "full",
+      "queryProfile": "device",
+      "query": [
+        ["query", "$keyword"],
+        ["tab_type", "11"],
+        ["count", "20"],
+        ["offset", "$offset"],
+        ["use_correct", "true"],
+        ["bookshelf_search_plan", "4"],
+        ["search_source", "1"],
+        ["tab_name", "feed"],
+        ["bookstore_tab", "16"],
+        ["user_is_login", "0"],
+        ["selected_items", "content_type_short_play"]
+      ],
+      "note": "App 内搜索「真人剧」：与 appSearch 同一端点，末尾追加 selected_items=content_type_short_play（服务端只回 content_type=1）。注释：漫剧与 AI 剧同属 content_type=1004、拆不干净，所以只剩「全部 / 真人剧」两档（2026-12-31 维护者拍板）。"
+    },
+    "appSuggest": {
+      "host": "content",
+      "path": "/reading/bookapi/search/suggest/v1/",
+      "method": "GET",
+      "signer": "full",
+      "queryProfile": "device",
+      "query": [
+        ["q", "$keyword"],
+        ["count", "10"],
+        ["search_source", "1"],
+        ["user_is_login", "0"]
+      ],
+      "note": "App 内搜索联想：data.query_result 给联想词（data.query_result_v2 另带内容 ID）。同样带 x-ss-dp / x-reading-request；7.4.3.32 直接可用（2026-12-31 探针）。"
     },
     "seasonLine": {
       "host": "content",
@@ -53,26 +85,11 @@
       "signer": "full",
       "queryProfile": "device",
       "query": [
-        [
-          "scene",
-          "10"
-        ],
-        [
-          "from",
-          "detail_page_more_related"
-        ],
-        [
-          "book_id",
-          "$seriesId"
-        ],
-        [
-          "limit",
-          "0"
-        ],
-        [
-          "offset",
-          "0"
-        ]
+        ["scene", "10"],
+        ["from", "detail_page_more_related"],
+        ["book_id", "$seriesId"],
+        ["limit", "0"],
+        ["offset", "0"]
       ],
       "note": "详情页「相关作品」cell（show_type=547）。季数排序的唯一事实来源；同 IP 卡片解析但不展示。设备身份必须是未被拉黑的一对（见 DeviceIdentity）。"
     },
@@ -85,28 +102,6 @@
       "query": [],
       "body": "{\"biz_param\":{\"detail_page_version\":1,\"disable_digg_stat\":false,\"disable_video_relate_book\":false,\"need_all_video_definition\":false,\"need_mp4_align\":false,\"screen_width_px\":\"1920\",\"source\":5,\"use_os_player\":false,\"use_server_dns\":false,\"video_id_type\":1},\"series_id\":\"$seriesId\"}",
       "note": "全集顺序即播出顺序，本地不重排。官网详情页 2026-10-23 起只下发前 10 集（visible_episode_cnt），所以分集清单只能用这个接口。"
-    },
-    "siteSearch": {
-      "host": "site",
-      "path": "/api/search/result",
-      "method": "GET",
-      "signer": "none",
-      "queryProfile": "none",
-      "query": [
-        [
-          "aid",
-          "8662"
-        ],
-        [
-          "query",
-          "$keyword"
-        ],
-        [
-          "page",
-          "$page"
-        ]
-      ],
-      "note": "官网 2026-10-23 起换 React SPA，SSR 的 _ROUTER_DATA 整个不再下发；这是页面自己调的接口（HTML 里 search.*.js）。page 有效、一页固定 10 条，totalPages 可达 21。keyword 传原文，编码由 PlainSigner 统一做。"
     },
     "videoMultiPlayer": {
       "host": "reading",

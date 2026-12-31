@@ -158,10 +158,10 @@ internal object SettingRows {
 
     fun frameLabel(mode: FrameMode): String = TvText.frame(mode)
 
+    /** 片库两档：全部（综合）/ 真人剧。见 [com.hongguotv.core.model.ContentFilter]。 */
     fun filterLabel(filter: ContentFilter): String = when (filter) {
         ContentFilter.ALL -> "全部"
-        ContentFilter.SHORT -> "短剧"
-        ContentFilter.COMIC -> "漫剧"
+        ContentFilter.SHORT -> "真人剧"
     }
 
     fun tabLabel(index: Int): String = CatalogTab.of(index).label

@@ -50,6 +50,8 @@ object Fields {
         const val COVER = "cover"
         const val TITLE = "title"
         const val VIDEO_DESC = "video_desc"
+        /** 搜索卡片两层：外层给展示字段，内层 `video_detail` 才有完整剧名/封面/集数/分类。 */
+        const val VIDEO_DETAIL = "video_detail"
     }
 
     /**
@@ -130,27 +132,27 @@ object Fields {
     }
 
     /**
-     * 官网联想词（`/incent_resource/suggestion`）：免签名、免设备注册，输入辅助的唯一来源。
-     * `video_data` 与卡片同构；为空对象时这一条只能当查询词用。
+     * App 内搜索（`/reading/bookapi/search/tab/v`）：`search_tabs[]` 里 `tab_type=11` 是「综合」。
+     * 分类不靠解析卡片判断，而是由服务端按 `selected_items` 过滤；卡片字段与 [Card] 共用。
      */
-    object Suggest {
-        const val SUGGEST_LIST = "suggest_list"
-        const val DISPLAY_WORDS = "display_words"
-        const val NAME = "name"
-        const val KEYWORD = "keyword"
-        const val VIDEO_DATA = "video_data"
-        const val SERIES_ID = "series_id"
+    object Search {
+        const val SEARCH_TABS = "search_tabs"
+        const val TAB_TYPE = "tab_type"
+        const val TAB_SHORT_PLAY = 11
+        const val DATA = "data"
+        const val HAS_MORE = "has_more"
+        const val NEXT_OFFSET = "next_offset"
+        const val SEARCH_ID = "search_id"
+        const val PASSBACK = "passback"
+        const val LYNX_DATA = "lynx_data"
+        const val CELL_DATA = "cell_data"
     }
 
-    /**
-     * 官网内容接口（2026-10-23 起官网换成 React SPA，`_ROUTER_DATA` 不再下发）。
-     * 搜索走页面自己调的 `/api/search/result`：JSON、服务端分页、一页 10 条。
-     */
-    object Site {
-        const val SEARCH_LIST = "searchList"
-        const val PAGE_NUM = "pageNum"
-        const val TOTAL_PAGES = "totalPages"
-        const val TOTAL_COUNT = "totalCount"
-        const val HAS_MORE = "hasMore"
+    /** App 内搜索联想（`/reading/bookapi/search/suggest/v1/`）：`data.query_result` 是词，`_v2` 带内容 ID。 */
+    object Suggest {
+        const val DATA = "data"
+        const val QUERY_RESULT = "query_result"
+        const val QUERY_RESULT_V2 = "query_result_v2"
+        const val NAME = "name"
     }
 }

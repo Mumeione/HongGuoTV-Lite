@@ -20,12 +20,13 @@ class EndpointsTest {
     fun bundledTableLoads() {
         assertEquals(
             setOf(
-                "deviceRegister", "suggest", "seasonLine", "detail", "siteSearch", "videoMultiPlayer",
+                "deviceRegister", "appSearch", "appSearchShort", "appSuggest", "seasonLine", "detail",
+                "videoMultiPlayer",
             ),
             Endpoints.all.keys,
         )
         assertEquals(
-            setOf("content", "reading", "api5", "site", "log"),
+            setOf("content", "reading", "api5", "log"),
             Endpoints.hosts.keys,
         )
     }
@@ -61,7 +62,7 @@ class EndpointsTest {
 
     @Test
     fun contentEndpointsShareTheDeviceProfile() {
-        listOf("seasonLine", "detail").forEach { id ->
+        listOf("appSearch", "appSearchShort", "appSuggest", "seasonLine", "detail").forEach { id ->
             val endpoint = Endpoints[id]
             assertEquals("$id 用完整套件", SignerKind.FULL, endpoint.signer)
             assertEquals("$id 并入公共设备常量", QueryProfile.DEVICE, endpoint.queryProfile)
@@ -69,15 +70,44 @@ class EndpointsTest {
     }
 
     @Test
-    fun siteEndpointsAreUnsignedAndCarryTheirOwnQuery() {
-        listOf("suggest", "siteSearch").forEach { id ->
-            val endpoint = Endpoints[id]
-            assertEquals("$id 走无签名通道", SignerKind.NONE, endpoint.signer)
-            assertEquals("$id 不并入设备常量", QueryProfile.NONE, endpoint.queryProfile)
-            assertFalse("$id 是官网接口，query 里不该有 ts", endpoint.query.any { it.first == "ts" })
+    fun appSearchEndpointsCarryTheirOwnBusinessQuery() {
+        val all = Endpoints["appSearch"]
+        assertEquals(HttpMethod.GET, all.method)
+        assertEquals(
+            "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v",
+            all.base,
+        )
+        // 业务参数顺序即签名顺序：与 2026-12-31 探针实测通过的 App 搜索 query 一致
+        assertEquals(
+            listOf(
+                "query", "tab_type", "count", "offset", "use_correct", "bookshelf_search_plan",
+                "search_source", "tab_name", "bookstore_tab", "user_is_login",
+            ),
+            all.query.map { it.first },
+        )
+        assertEquals("11", all.query.first { it.first == "tab_type" }.second)
+        assertTrue(Endpoints["appSearchShort"].query.contains("selected_items" to "content_type_short_play"))
+        assertEquals("真人剧筛选在综合 tab 上", "11", Endpoints["appSearchShort"].query.first { it.first == "tab_type" }.second)
+    }
+
+    @Test
+    fun appSearchResolvesPlaceholdersFromCallerValues() {
+        val resolved = Endpoints["appSearch"].resolvedQuery(mapOf("keyword" to "凡人", "offset" to "6"))
+        assertEquals("凡人", resolved.first { it.first == "query" }.second)
+        assertEquals("6", resolved.first { it.first == "offset" }.second)
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            Endpoints["appSearch"].resolvedQuery(emptyMap())
         }
-        assertTrue(Endpoints["suggest"].query.contains("app_id" to "8662"))
-        assertTrue(Endpoints["siteSearch"].query.contains("page" to "\$page"))
+        assertTrue("报错必须点名缺哪个参数：${error.message}", error.message.orEmpty().contains("keyword"))
+    }
+
+    @Test
+    fun appSuggestCarriesThePrefixQuery() {
+        val endpoint = Endpoints["appSuggest"]
+        assertEquals(HttpMethod.GET, endpoint.method)
+        assertTrue(endpoint.base.endsWith("/reading/bookapi/search/suggest/v1/"))
+        assertEquals(listOf("q", "count", "search_source", "user_is_login"), endpoint.query.map { it.first })
+        assertEquals("凡人", endpoint.resolvedQuery(mapOf("keyword" to "凡人")).first().second)
     }
 
     @Test
@@ -123,21 +153,6 @@ class EndpointsTest {
         assertEquals("https://example.com/search/%E5%87%A1%E4%BA%BA", endpoint.url(mapOf("keyword" to urlEncode("凡人"))))
         val error = assertThrows(IllegalArgumentException::class.java) { endpoint.url(emptyMap()) }
         assertTrue("报错必须点名缺哪个参数：${error.message}", error.message.orEmpty().contains("keyword"))
-    }
-
-    /** 官网搜索端点：无签名通道，query 带 keyword + page。 */
-    @Test
-    fun siteSearchGoesThroughTheUnsignedChannel() {
-        val endpoint = Endpoints["siteSearch"]
-        assertEquals(SignerKind.NONE, endpoint.signer)
-        assertEquals(QueryProfile.NONE, endpoint.queryProfile)
-        assertEquals(HttpMethod.GET, endpoint.method)
-        assertTrue(endpoint.base.startsWith("https://hongguoduanju.com/api/search/result"))
-        // keyword / page 都是 query 占位符：编码由 PlainSigner 统一做，调用方传原文
-        assertEquals(listOf("aid" to "8662", "query" to "凡人", "page" to "2"), endpoint.resolvedQuery(mapOf(
-            "keyword" to "凡人",
-            "page" to "2",
-        )))
     }
 
     @Test

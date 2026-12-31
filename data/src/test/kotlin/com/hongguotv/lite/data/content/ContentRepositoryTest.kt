@@ -28,9 +28,9 @@ import kotlin.test.assertFailsWith
  * ContentPort 的行为接线测试：解析规则在 ParsersTest 里已覆盖，这里只验证
  * "端点选得对、映射串得对、失败分类落得对"。
  *
- * 2026-10-24 起上游换了两条路：搜索走官网 `/api/search/result`（服务端分页，一页 10 条），
- * 取流走 `/novel/player/video_model/v1/`（`video_id` 单值）。后者要求设备身份不在黑名单里，
- * 所以这里的每个请求都带同一对注入的匿名身份。
+ * 2026-12-31 起搜索与联想改走 App 内接口（`/reading/bookapi/search/tab/v` 与 `.../suggest/v1/`，
+ * V5 通用签名，游标分页）；官网网页接口已收紧（a_bogus/msToken 风控），不再兜底。
+ * 取流走 `/novel/player/multi_video_model/player/v1`（V5 单 vid）。
  */
 class ContentRepositoryTest {
 
@@ -51,6 +51,7 @@ class ContentRepositoryTest {
     private fun repository(
         decoders: DecoderCapabilities = DecoderCapabilities { true },
         diagnostics: DiagnosticsPort = SilentDiagnostics,
+        clock: () -> Long = System::currentTimeMillis,
         respond: (SignedRequest) -> String,
     ): ContentRepository {
         val transport = FakeTransport(respond)
@@ -59,6 +60,7 @@ class ContentRepositoryTest {
             devices = FixedDeviceIdentity(DeviceSnapshot(identity, DeviceProfile.DEFAULT)),
             decoders = decoders,
             diagnostics = diagnostics,
+            clock = clock,
         ).also { repo -> this.transport = transport }
     }
 
@@ -66,26 +68,36 @@ class ContentRepositoryTest {
 
     // ---------- 样本 ----------
 
-    private fun seriesJson(id: String, title: String, celebs: Boolean) = JSONObject()
-        .put("series_id", id).put("series_name", title)
-        .put("celebrities", if (celebs) JSONArray().put(JSONObject().put("nickname", "某演员")) else JSONArray())
+    /** App 搜索的一张视频卡：外层 + 内层 `video_detail`（字段与 2026-12-31 探针样本一致）。 */
+    private fun appVideo(id: String, title: String, count: Int = 80): JSONObject = JSONObject()
+        .put("series_id", id).put("title", title).put("episode_cnt", count)
+        .put("video_detail", JSONObject().put("series_id", id).put("series_title", title)
+            .put("episode_cnt", count).put("series_cover", "https://img.example/$id.jpg")
+            .put("series_intro", "简介").put("episode_right_text", "共$count 集")
+            .put("category_schema", """[{"name":"古装"}]"""))
 
-    private fun searchBody(
-        items: List<JSONObject>,
-        page: Int = 1,
-        pages: Int = 1,
-        total: Int = items.size,
+    private fun appRow(vararg videos: JSONObject) = JSONObject().put("video_data", JSONArray(videos.toList()))
+
+    /** App 搜索一页（`search_tabs` 里只有 tab_type=11 综合有数据）。 */
+    private fun appSearchBody(
+        rows: List<JSONObject>,
         hasMore: Boolean = false,
+        nextOffset: Int = 0,
+        searchId: String = "",
+        passback: String = "",
     ): String = JSONObject()
-        .put("searchList", JSONArray(items))
-        .put("pageNum", page)
-        .put("totalPages", pages)
-        .put("totalCount", total.toString())
-        .put("hasMore", hasMore)
+        .put("code", 0)
+        .put("search_tabs", JSONArray().put(
+            JSONObject().put("tab_type", 11).put("title", "综合")
+                .put("has_more", hasMore).put("next_offset", nextOffset)
+                .put("search_id", searchId).put("passback", passback)
+                .put("data", JSONArray(rows)),
+        ))
         .toString()
 
-    private fun suggestBody(rows: List<JSONObject>): String = JSONObject()
-        .put("suggest_list", JSONArray(rows))
+    private fun suggestBody(words: List<String>): String = JSONObject()
+        .put("code", 0)
+        .put("data", JSONObject().put("query_result", JSONArray(words)))
         .toString()
 
     private fun planCard(id: String, title: String, count: Int, tag: String?, seasonIndex: Int = 0) = JSONObject()
@@ -216,8 +228,8 @@ class ContentRepositoryTest {
         suggest: String = suggestBody(emptyList()),
         model: String = videoModelResponse(),
     ): String = when {
-        request.url.contains("/api/search/result") -> search
-        request.url.contains("/incent_resource/suggestion") -> suggest
+        request.url.contains("/reading/bookapi/search/tab/v") -> search
+        request.url.contains("/reading/bookapi/search/suggest/v1/") -> suggest
         request.url.contains("/reading/bookapi/plan/") -> plan
         request.url.contains("/novel/player/video_detail/") -> detail
         request.url.contains("/multi_video_model/") -> multiFrom(model, requestVids(request))
@@ -230,98 +242,124 @@ class ContentRepositoryTest {
     // ---------- 搜索 ----------
 
     @Test
-    fun searchReturnsOnePageWithUpstreamPaging() = runTest {
+    fun searchCallsTheAppEndpointAndReturnsItemsWithCursor() = runTest {
         val repo = repository { request ->
-            route(request, search = searchBody(
-                items = listOf(
-                    seriesJson("1", "万妖图录传第一季", celebs = false),
-                    seriesJson("2", "万妖图录传第二季", celebs = false),
+            route(request, search = appSearchBody(
+                rows = listOf(
+                    appRow(appVideo("1", "万妖图录传第一季", 81)),
+                    appRow(appVideo("2", "万妖图录传第二季", 53)),
                 ),
-                page = 1,
-                pages = 21,
-                total = 204,
                 hasMore = true,
+                nextOffset = 6,
+                searchId = "####11@2026",
+                passback = "6",
             ))
         }
         val out = repo.search("万妖图录传", ContentFilter.ALL)
         assertEquals(listOf("1", "2"), out.items.map { it.id })
         assertEquals(1, out.page)
-        assertEquals(21, out.totalPages)
-        assertEquals(204, out.totalCount)
         assertTrue(out.hasMore)
-    }
 
-    @Test
-    fun searchAsksForTheRequestedPage() = runTest {
-        val repo = repository { request ->
-            route(request, search = searchBody(listOf(seriesJson("1", "某剧第二季", celebs = false)), page = 3))
-        }
-        val out = repo.search("某剧", ContentFilter.ALL, page = 3)
-        assertEquals(3, out.page)
         val url = transport!!.urls.first()
-        assertTrue("第 3 页要带 page=3：$url", url.contains("page=3"))
-        // keyword 由 PlainSigner 统一编码，调用方不预编码
-        assertTrue("关键词必须编码进 query：$url", url.contains("query=%E6%9F%90%E5%89%A7"))
+        assertTrue("App 内搜索端点：$url", url.startsWith("https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v?"))
+        assertTrue("中文关键词由签名器统一编码：$url", url.contains("query=%E4%B8%87%E5%A6%96%E5%9B%BE%E5%BD%95%E4%BC%A0"))
+        assertTrue(url.contains("tab_type=11"))
+        assertTrue(url.contains("offset=0"))
+        assertTrue("首页不带翻页会话", !url.contains("search_id=") && !url.contains("passback="))
+        assertTrue("全部档不带筛选", !url.contains("selected_items="))
+
+        val request = transport!!.requests.first()
+        assertEquals("8662", request.headers["x-ss-dp"])
+        assertTrue("x-reading-request 形如 毫秒-随机数", request.headers["x-reading-request"].orEmpty().matches(Regex("\\d+-\\d+")))
     }
 
     @Test
-    fun searchFiltersByMedia() = runTest {
+    fun searchShortFilterAppendsSelectedItems() = runTest {
         val repo = repository { request ->
-            route(request, search = searchBody(listOf(
-                seriesJson("1", "漫剧甲", celebs = false),
-                seriesJson("2", "真人乙", celebs = true),
-            )))
+            route(request, search = appSearchBody(listOf(appRow(appVideo("1", "真人剧甲", 60)))))
         }
-        assertEquals(listOf("1"), repo.search("漫剧甲", ContentFilter.COMIC).items.map { it.id })
-        assertEquals(listOf("2"), repo.search("漫剧甲", ContentFilter.SHORT).items.map { it.id })
-        assertEquals(2, repo.search("漫剧甲", ContentFilter.ALL).items.size)
+        repo.search("甲", ContentFilter.SHORT)
+        val url = transport!!.urls.first()
+        assertTrue("真人剧档必须带 selected_items：$url", url.contains("selected_items=content_type_short_play"))
     }
 
     @Test
-    fun emptySearchListIsAnEmptyResultNotAnError() = runTest {
-        val repo = repository { request -> route(request, search = searchBody(emptyList())) }
+    fun searchNextPageCarriesThePreviousPagesCursor() = runTest {
+        var calls = 0
+        val repo = repository { request ->
+            calls++
+            if (calls == 1) {
+                route(request, search = appSearchBody(
+                    rows = listOf(appRow(appVideo("1", "某剧第一季", 80))),
+                    hasMore = true, nextOffset = 6, searchId = "SID-1", passback = "6",
+                ))
+            } else {
+                route(request, search = appSearchBody(rows = listOf(appRow(appVideo("2", "某剧第二季", 50))), hasMore = false))
+            }
+        }
+        repo.search("某剧", ContentFilter.ALL)
+        val second = repo.search("某剧", ContentFilter.ALL, page = 2)
+        assertEquals(2, second.page)
+        assertEquals(listOf("2"), second.items.map { it.id })
+        assertFalse(second.hasMore)
+        val url = transport!!.urls[1]
+        assertTrue("下一页要带上一页的 offset：$url", url.contains("offset=6"))
+        assertTrue("下一页要带 search_id：$url", url.contains("search_id=SID-1"))
+        assertTrue("下一页要带 passback：$url", url.contains("passback=6"))
+    }
+
+    @Test
+    fun searchPageBeyondOneWithoutASessionThrowsSessionExpired() = runTest {
+        val repo = repository { request -> route(request, search = appSearchBody(emptyList())) }
+        assertFailsWith<UpstreamError.SearchSessionExpired> { repo.search("某剧", ContentFilter.ALL, page = 2) }
+    }
+
+    @Test
+    fun searchSessionExpiresAfterFiveMinutes() = runTest {
+        var now = 1_000_000L
+        val repo = repository(clock = { now }) { request ->
+            route(request, search = appSearchBody(
+                rows = listOf(appRow(appVideo("1", "某剧第一季", 80))),
+                hasMore = true, nextOffset = 6, searchId = "SID-1", passback = "6",
+            ))
+        }
+        repo.search("某剧", ContentFilter.ALL)
+        now += 300_001L
+        assertFailsWith<UpstreamError.SearchSessionExpired> { repo.search("某剧", ContentFilter.ALL, page = 2) }
+    }
+
+    @Test
+    fun emptySearchResultIsNotAnError() = runTest {
+        val repo = repository { request -> route(request, search = appSearchBody(emptyList(), hasMore = false)) }
         val out = repo.search("不存在的剧", ContentFilter.ALL)
         assertTrue(out.items.isEmpty())
-        assertEquals(1, out.totalPages)
-    }
-
-    @Test
-    fun searchUrlShapeIsOwnedByTheEndpointTable() = runTest {
-        val repo = repository { request ->
-            route(request, search = searchBody(listOf(seriesJson("1", "凡人测试书", celebs = false))))
-        }
-        repo.search("凡人", ContentFilter.ALL)
-        val first = transport!!.urls.first()
-        assertTrue("官网搜索接口：$first", first.startsWith("https://hongguoduanju.com/api/search/result?"))
-        assertTrue(first.contains("aid=8662"))
-        assertTrue(first.contains("page=1"))
+        assertFalse(out.hasMore)
     }
 
     @Test
     fun searchRejectsAnInvalidPage() = runTest {
-        val repo = repository { request -> route(request, search = searchBody(emptyList())) }
+        val repo = repository { request -> route(request, search = appSearchBody(emptyList())) }
         assertFailsWith<IllegalArgumentException> { repo.search("凡人", ContentFilter.ALL, page = 0) }
     }
 
     // ---------- 联想 ----------
 
     @Test
-    fun suggestReadsTheWebsiteSuggestList() = runTest {
+    fun suggestReadsAppQueryResultWords() = runTest {
         val repo = repository { request ->
             when {
-                request.url.contains("/incent_resource/suggestion") -> suggestBody(listOf(
-                    JSONObject().put("name", "凡人测试书").put("keyword", "凡人测试书")
-                        .put("video_data", JSONObject().put("series_id", "1").put("series_cover", "https://img.example/a.jpg")),
-                    JSONObject().put("name", "凡人修仙传").put("keyword", "凡人修仙传").put("video_data", JSONObject()),
-                ))
+                request.url.contains("/reading/bookapi/search/suggest/v1/") -> suggestBody(listOf("凡人测试书", "凡人修仙传"))
                 else -> throw IOException("不应请求其它端点")
             }
         }
         val list = repo.suggest("凡人")
         assertEquals(listOf("凡人测试书", "凡人修仙传"), list.map { it.keyword })
-        assertEquals("1", list[0].target?.id)
-        assertTrue("空 video_data 只能当查询词", list[1].target == null)
-        assertTrue(transport!!.urls.first().contains("app_id=8662"))
+        assertTrue("App 联想只给词，不带直达目标", list.all { it.target == null })
+        val url = transport!!.urls.first()
+        assertTrue("App 联想端点：$url", url.startsWith("https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/suggest/v1/?"))
+        assertTrue(url.contains("q=%E5%87%A1%E4%BA%BA"))
+        assertTrue(url.contains("count=10"))
+        assertEquals("8662", transport!!.requests.first().headers["x-ss-dp"])
     }
 
     @Test
@@ -539,11 +577,9 @@ class ContentRepositoryTest {
                 request.url.contains("/reading/bookapi/plan/") -> planResponse(listOf(
                     planCard("2", "魏家测试书折桂篇", 64, "第2季", seasonIndex = 2),
                 ))
-                request.url.contains("/api/search/result") -> searchBody(listOf(
-                    JSONObject().put("series_id", "9").put("series_name", "魏家测试书")
-                        .put("episode_cnt", 56).put("celebrities", JSONArray()),
-                    JSONObject().put("series_id", "1").put("series_name", "魏家测试书分宗篇")
-                        .put("episode_cnt", 90).put("celebrities", JSONArray()),
+                request.url.contains("/reading/bookapi/search/tab/v") -> appSearchBody(listOf(
+                    appRow(appVideo("9", "魏家测试书", 56)),
+                    appRow(appVideo("1", "魏家测试书分宗篇", 90)),
                 ))
                 request.url.contains("/novel/player/video_detail/") -> videoDetailResponse(id = "1", seasonIndex = 1)
                 else -> ""
@@ -563,9 +599,8 @@ class ContentRepositoryTest {
                 request.url.contains("/reading/bookapi/plan/") -> planResponse(listOf(
                     planCard("2", "魏家测试书折桂篇", 64, "第2季", seasonIndex = 2),
                 ))
-                request.url.contains("/api/search/result") -> searchBody(listOf(
-                    JSONObject().put("series_id", "1").put("series_name", "魏家测试书分宗篇")
-                        .put("episode_cnt", 90).put("celebrities", JSONArray()),
+                request.url.contains("/reading/bookapi/search/tab/v") -> appSearchBody(listOf(
+                    appRow(appVideo("1", "魏家测试书分宗篇", 90)),
                 ))
                 request.url.contains("/novel/player/video_detail/") -> videoDetailResponse(id = "1", seasonIndex = 3)
                 else -> ""

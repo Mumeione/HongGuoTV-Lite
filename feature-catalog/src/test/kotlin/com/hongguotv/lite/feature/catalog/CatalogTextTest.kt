@@ -109,14 +109,21 @@ class CatalogTextTest {
     }
 
     @Test
-    fun searchRangeSaysPageAndTotal() {
+    fun searchRangeSaysPageAndTotalWhenTheSeasonLineKnowsThem() {
         assertEquals("第 1 / 20 页 · 共 200 条", CatalogText.searchRange(page = 1, totalPages = 20, totalCount = 200))
         assertEquals("第 3 / 20 页 · 共 200 条", CatalogText.searchRange(page = 3, totalPages = 20, totalCount = 200))
+        assertEquals("第 1 / 1 页", CatalogText.searchRange(page = 5, totalPages = 0, totalCount = 0))
     }
 
     @Test
-    fun searchRangeFallsBackToPageNumbersWithoutATotal() {
-        assertEquals("第 2 / 20 页", CatalogText.searchRange(page = 2, totalPages = 20, totalCount = 0))
-        assertEquals("第 1 / 1 页", CatalogText.searchRange(page = 5, totalPages = 0, totalCount = 0))
+    fun searchRangeOnlySaysThePageWhenUpstreamHasNoTotals() {
+        // App 搜索不给总页数/总条数（分页按游标走）：非聚合态只写「第 N 页」
+        assertEquals("第 2 页", CatalogText.searchRange(page = 2, totalPages = null, totalCount = 0))
+        assertEquals("第 1 页", CatalogText.searchRange(page = 0, totalPages = null, totalCount = 0))
+    }
+
+    @Test
+    fun searchSessionExpiredHasItsOwnMessage() {
+        assertEquals("搜索已过期，请重新搜索。", TvText.error(UpstreamError.SearchSessionExpired()))
     }
 }

@@ -97,13 +97,11 @@ internal object CatalogText {
     }
 
     /**
-     * 搜索分页行：`第 2 / 20 页 · 共 200 条`。
-     *
-     * **不按"第 11—20 条"写**：`totalCount` 是聚合估计（季线 + 服务端总数扣重叠），
-     * 用它推区间会与"共 N 条"自相矛盾。页码 + 总数两句都是"尽力估计的事实"，
-     * 精确边界由「下一页」按钮的可用性兜底（窗口还有数据或服务端还有下一页）。
+     * 搜索分页行：聚合季线时是 `第 2 / 4 页 · 共 32 条`（页数/总数来自季线）；
+     * 非聚合的 App 搜索结果上游不给总量，只能写 `第 2 页`（`totalPages = null`）。
      */
-    fun searchRange(page: Int, totalPages: Int, totalCount: Int): String {
+    fun searchRange(page: Int, totalPages: Int?, totalCount: Int): String {
+        if (totalPages == null) return "第 ${page.coerceAtLeast(1)} 页"
         val pages = totalPages.coerceAtLeast(1)
         val current = page.coerceIn(1, pages)
         return if (totalCount > 0) "第 $current / $pages 页 · 共 $totalCount 条" else "第 $current / $pages 页"

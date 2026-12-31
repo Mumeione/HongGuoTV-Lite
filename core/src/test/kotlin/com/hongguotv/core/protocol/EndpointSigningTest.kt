@@ -50,11 +50,22 @@ class EndpointSigningTest {
     }
 
     @Test
-    fun siteEndpointsAreEncodedByThePlainSigner() {
-        val request = PlainSigner().sign(Endpoints["siteSearch"], mapOf("keyword" to "魏家 逆子", "page" to "1"))
-        assertEquals(HttpMethod.GET, request.method)
-        assertTrue("中文与空格必须编码：${request.url}", request.url.contains("query=%E9%AD%8F%E5%AE%B6%20%E9%80%86%E5%AD%90"))
-        assertTrue(request.url.contains("page=1"))
+    fun appSearchRequestMatchesDirectCall() {
+        val endpoint = Endpoints["appSearch"]
+        val values = mapOf("keyword" to "凡人", "offset" to "0")
+        val viaTable = fullSuite().sign(endpoint, values)
+        val direct = crypto().sign(
+            endpoint.base,
+            legacyContentValues(
+                "query" to "凡人", "tab_type" to "11", "count" to "20", "offset" to "0",
+                "use_correct" to "true", "bookshelf_search_plan" to "4", "search_source" to "1",
+                "tab_name" to "feed", "bookstore_tab" to "16", "user_is_login" to "0",
+            ),
+            null,
+        )
+        assertEquals(direct.url, viaTable.url)
+        assertEquals(direct.headers - "x-medusa", viaTable.headers - "x-medusa")
+        assertTrue(viaTable.headers.getValue("x-medusa").isNotEmpty())
     }
 
     @Test
@@ -87,7 +98,8 @@ class EndpointSigningTest {
         val playback = PlaybackV5Signer(DeviceIdentity.LEGACY, DeviceProfile.SIGNING_SAMPLE)
         val registry = SignerRegistry(listOf(fullSuite(), playback, PlainSigner()))
         assertEquals(SignerKind.FULL, registry.forEndpoint("detail").kind)
-        assertEquals(SignerKind.NONE, registry.forEndpoint("suggest").kind)
+        assertEquals(SignerKind.FULL, registry.forEndpoint("appSearch").kind)
+        assertEquals(SignerKind.FULL, registry.forEndpoint("appSuggest").kind)
         assertEquals(SignerKind.FULL, registry.forEndpoint("seasonLine").kind)
         assertEquals(SignerKind.V5, registry.forEndpoint("videoMultiPlayer").kind)
     }
@@ -103,7 +115,7 @@ class EndpointSigningTest {
     @Test
     fun unregisteredSignerKindIsRejected() {
         val registry = SignerRegistry(listOf(fullSuite()))
-        val error = assertThrows(IllegalStateException::class.java) { registry.forEndpoint("siteSearch") }
-        assertTrue(error.message.orEmpty().contains("none"))
+        val error = assertThrows(IllegalStateException::class.java) { registry.forEndpoint("videoMultiPlayer") }
+        assertTrue(error.message.orEmpty().contains("v5"))
     }
 }

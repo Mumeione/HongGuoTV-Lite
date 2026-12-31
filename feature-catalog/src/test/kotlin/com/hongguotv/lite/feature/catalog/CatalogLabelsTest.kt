@@ -242,7 +242,7 @@ class CatalogLabelsTest {
         assertEquals(FrameMode.FIT, SettingRows.next(FrameMode.FILL, SettingRows.frames))
 
         assertEquals(ContentFilter.SHORT, SettingRows.next(ContentFilter.ALL, SettingRows.filters))
-        assertEquals(ContentFilter.ALL, SettingRows.next(ContentFilter.COMIC, SettingRows.filters))
+        assertEquals(ContentFilter.ALL, SettingRows.next(ContentFilter.SHORT, SettingRows.filters))
     }
 
     @Test
@@ -261,8 +261,7 @@ class CatalogLabelsTest {
         assertEquals("等比铺满", SettingRows.frameLabel(FrameMode.ZOOM))
         assertEquals("拉伸铺满", SettingRows.frameLabel(FrameMode.FILL))
         assertEquals("全部", SettingRows.filterLabel(ContentFilter.ALL))
-        assertEquals("短剧", SettingRows.filterLabel(ContentFilter.SHORT))
-        assertEquals("漫剧", SettingRows.filterLabel(ContentFilter.COMIC))
+        assertEquals("真人剧", SettingRows.filterLabel(ContentFilter.SHORT))
         assertEquals("倒序", SettingRows.sortLabel(ascending = false))
         assertEquals("正序", SettingRows.sortLabel(ascending = true))
         assertEquals("历史", SettingRows.tabLabel(2))

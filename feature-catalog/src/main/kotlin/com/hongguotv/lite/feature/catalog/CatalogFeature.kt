@@ -186,15 +186,16 @@ class CatalogFeature(
 }
 
 /**
- * 搜索页的状态：一个关键词 + **内存聚合视图**（2026-10-24 下午规格）。
+ * 搜索页的状态：一个关键词 + **内存聚合视图**（2026-10-24 规格；2026-12-31 换 App 搜索）。
  *
- * 条目仍按服务端分页拉（一页 10 条），但拉过就进内存；完整剧名命中季线后，
- * 季线整段（含未上线季）一次请求进内存。**聚合态只显示季线**（新→旧，完整剧名的
- * 目的就是只看这部剧，杂项不混进来）；未聚合 = 网页原序（第 1 页 + 已缓存的后续页）。
+ * 条目按 App 搜索的游标页拉（拉过就进内存）；完整剧名命中季线后，季线整段（含未上线季）
+ * 一次请求进内存。**聚合态只显示季线**（新→旧，完整剧名的目的就是只看这部剧，杂项不混进来）；
+ * 未聚合 = App 原序（第 1 页 + 已缓存的后续页），界面按 10 张一页滑窗。
+ * App 搜索不返回总页数/总条数，只回答「还有没有下一页」；页数/总数只在聚合季线时可得。
  * 翻页与正/倒序都是在这份视图上滑窗/重排，只有窗口尾部超出缓存时才补拉服务端
  * ——低配电视上的代价是 KB 级内存与一次毫秒级列表操作，网格每页仍只绑 10 张。
  *
- * 去重是必要的：上游翻页会重叠（实测第 2 页开头重复第 1 页末尾的季）。
+ * 去重是必要的：上游翻页会重叠（实测第 2 页与第 1 页重复 1 条）。
  * 去重只比"先到手的数据"，同一页反复吸收结果稳定，翻回去不会被过滤空。
  */
 internal class SearchModel {
@@ -203,9 +204,7 @@ internal class SearchModel {
     /** 当前窗口页（1 起），一页 [CatalogText.PAGE_SIZE] 张。 */
     var page: Int = 1
 
-    /** 服务端口径：关键词总条数、页数、还有没有下一页（估计与补拉边界用）。 */
-    var totalCount: Int = 0
-    var totalPages: Int = 1
+    /** 服务端是否还有下一页（App 搜索只给这个；聚合态为 false，不再拉杂项）。 */
     var hasMore: Boolean = false
 
     var loading: Boolean = false
@@ -233,21 +232,27 @@ internal class SearchModel {
     /** 是否处于季线聚合态（卡片角标、排序开关与空态文案的分支条件）。 */
     val aggregated: Boolean get() = seasons.isNotEmpty()
 
-    /** 服务端口径下是否还有下一页可拉。聚合态季线已全在内存，不再拉杂项。 */
-    val serverHasNext: Boolean get() = !aggregated && hasMore && serverFetched < totalPages
+    /** 服务端是否还有下一页可拉（聚合态季线已全在内存，不再拉杂项）。 */
+    val serverHasNext: Boolean get() = !aggregated && hasMore
+
+    /** 聚合态的总量（季线条数）；非聚合态上游不给总量，返回 null。 */
+    val knownTotal: Int? get() = if (aggregated) seasons.size else null
 
     /**
-     * 聚合总量的估计：**聚合态只显示季线**（完整剧名的目的就是只看这部剧，
-     * 其余杂项不混进来）；未聚合 = 服务端给的总量。
+     * 聚合态的页数（至少 1）；非聚合态 App 搜索不返回总页数 → null。
+     * 「下一页」的可用性不只看它，还看内存里有没有条目与服务端 hasMore（[hasNext]）。
      */
-    val estimatedTotal: Int
-        get() = if (aggregated) seasons.size else maxOf(knownCount, totalCount)
+    val pageCount: Int?
+        get() = if (!aggregated) null
+        else ((seasons.size + CatalogText.PAGE_SIZE - 1) / CatalogText.PAGE_SIZE).coerceAtLeast(1)
 
-    /** 页数估计（展示用，至少 1）；「下一页」的可用性还看 [serverHasNext]。 */
-    val pageCount: Int get() = ((estimatedTotal + CatalogText.PAGE_SIZE - 1) / CatalogText.PAGE_SIZE).coerceAtLeast(1)
-
-    /** 下一页是否可用：窗口里还有数据，或服务端还有页可拉。 */
-    val hasNext: Boolean get() = page < pageCount || serverHasNext
+    /** 下一页是否可用：聚合态看季线页数；非聚合态看内存还有没有条目，或服务端还有页可拉。 */
+    val hasNext: Boolean
+        get() = if (aggregated) {
+            page < (pageCount ?: 1)
+        } else {
+            knownCount > page * CatalogText.PAGE_SIZE || serverHasNext
+        }
 
     private val seasonIds: Set<String> get() = seasons.mapTo(HashSet(seasons.size)) { it.id }
 
@@ -262,8 +267,6 @@ internal class SearchModel {
 
     fun clearResult() {
         page = 1
-        totalCount = 0
-        totalPages = 1
         hasMore = false
         seasons = emptyList()
         firstPage = emptyList()
@@ -281,8 +284,6 @@ internal class SearchModel {
     fun absorb(result: SearchResult) {
         hasSearched = true
         error = null
-        totalCount = result.totalCount.coerceAtLeast(0)
-        totalPages = result.totalPages.coerceAtLeast(1)
         hasMore = result.hasMore
         serverFetched = maxOf(serverFetched, result.page)
         if (result.page <= 1) {

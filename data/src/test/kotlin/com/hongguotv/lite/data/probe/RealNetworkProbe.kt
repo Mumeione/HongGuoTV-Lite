@@ -60,14 +60,11 @@ class RealNetworkProbe {
                 )
             }
 
-            // 1) 搜索：官网 /api/search/result（无签名、服务端分页、一页 10 条）
+            // 1) 搜索：App 内搜索（签名 + 游标分页，第 2 页依赖第 1 页下发的 search_id/passback）
             val keyword = "万妖图录传"
             val found = report.step<SearchResult>("SEARCH", keyword) { content.search(keyword, ContentFilter.ALL) }
             found?.let { result ->
-                report.line(
-                    "  page=${result.page}/${result.totalPages} total=${result.totalCount} " +
-                        "items=${result.items.size}",
-                )
+                report.line("  page=${result.page} hasMore=${result.hasMore} items=${result.items.size}")
                 result.items.forEach { report.line("  - ${it.id} ${it.title}") }
             }
             report.step<SearchResult>("SEARCH#2", keyword) { content.search(keyword, ContentFilter.ALL, page = 2) }

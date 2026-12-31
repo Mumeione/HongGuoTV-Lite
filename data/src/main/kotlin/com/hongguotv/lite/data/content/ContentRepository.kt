@@ -16,6 +16,8 @@ import com.hongguotv.core.port.DiagnosticsPort
 import com.hongguotv.core.port.SilentDiagnostics
 import com.hongguotv.core.port.UpstreamError
 import com.hongguotv.core.port.needsNewDevice
+import com.hongguotv.core.protocol.Endpoint
+import com.hongguotv.core.protocol.Endpoints
 import com.hongguotv.core.protocol.Fields
 import com.hongguotv.core.protocol.FullSuiteSigner
 import com.hongguotv.core.protocol.PlainSigner
@@ -27,11 +29,9 @@ import com.hongguotv.lite.data.diagnostics.stageTimedSuspend
 import com.hongguotv.lite.data.http.HttpTransport
 import com.hongguotv.lite.data.internal.evictOldestUntil
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.random.Random
 
 /**
  * [ContentPort] 的上游实现。端点、签名、字段名全部经 core 的表与常量，
@@ -65,14 +65,29 @@ class ContentRepository(
      * 当前身份对应的签名器。身份可能在运行期被风控换新（[DeviceIdentitySource.renew]），
      * 所以不能像以前那样在构造时就固化一份。
      *
-     * 初始只有无签名通道：官网搜索不依赖设备身份，注册完成前也能用；
-     * 内容端点走 [withDevice]，`apply` 之后才有 FULL 签名器——不会拿内置黑名单身份签名。
+     * 初始只有无签名通道（表里只剩 deviceRegister 声明的 none，不经过内容请求）；
+     * 搜索/联想/详情/季线全部走 [withDevice]，`apply` 之后才有 FULL 签名器——不会拿内置黑名单身份签名。
      */
     @Volatile
     private var signers: SignerRegistry = SignerRegistry(listOf(PlainSigner()))
 
     @Volatile
     private var applied: DeviceSnapshot? = null
+
+    /** 搜索翻页会话（上一页下发的游标）：键是关键词 + 片库，翻页必须按页顺序走。 */
+    private data class SearchKey(val keyword: String, val filter: ContentFilter)
+
+    private data class SearchCursor(
+        val page: Int,
+        val offset: Int,
+        val searchId: String,
+        val passback: String,
+        val updatedAt: Long,
+    )
+
+    // 声明在 init 之前：init 里的 apply() 会清一次会话表
+    private val searchLock = Any()
+    private val searchCursors = LinkedHashMap<SearchKey, SearchCursor>()
 
     /**
      * 取流。签名走 [signers] 的当前值（身份可能被换新），因此传的是函数而不是快照；
@@ -97,10 +112,11 @@ class ContentRepository(
         devices.snapshot()?.let(::apply)
     }
 
-    /** 换一份身份后重建签名器。内容端点与取流读的是同一个 [signers]。 */
+    /** 换一份身份后重建签名器（并作废旧身份下的搜索游标）。内容端点与取流读的是同一个 [signers]。 */
     private fun apply(snapshot: DeviceSnapshot) {
         if (applied == snapshot) return
         applied = snapshot
+        synchronized(searchLock) { searchCursors.clear() }
         signers = SignerRegistry(
             listOf(
                 FullSuiteSigner(
@@ -163,52 +179,85 @@ class ContentRepository(
             signers.sign(endpoint, values, body)
         }
 
-    // 官网搜索请求统一节流（最少间隔 400ms）。Mutex 保证并发安全（旧实现靠 synchronized + sleep）。
-    private val siteGate = Mutex()
-    private var lastSiteAt = 0L
-
     // ---------- 搜索 ----------
 
+    /** 搜索/联想专用签名：端点可能按片库或翻页会话追加 query（Endpoint.copy），所以收 Endpoint 本身。 */
+    private fun signWith(endpoint: Endpoint, values: Map<String, String>): SignedRequest =
+        diagnostics.stageTimed(DiagnosticsPort.Stage.SIGN, endpoint.id) {
+            signers.sign(endpoint, values, null)
+        }
+
     /**
-     * 官网**搜索**请求统一节流（最少间隔 400ms）：翻页会连着打同一个 host。
-     * 联想不走这里——输入框自带 400ms 防抖，再排队只会让候选更慢。
-     * Mutex 保证并发安全。
+     * App 搜索/联想的两个固定头（openhongguo 的 anonymousHeaders 口径，2026-12-31 探针实测通过）：
+     * `lc` 已在签名器里；`x-reading-request` 是每次请求现生成的 `<毫秒>-<31位随机>`，不参与签名。
      */
-    private suspend fun fetchSite(request: SignedRequest): String = siteGate.withLock {
-        val wait = lastSiteAt + SITE_INTERVAL_MS - System.currentTimeMillis()
-        if (wait > 0) delay(wait)
-        lastSiteAt = System.currentTimeMillis()
-        http.text(request)
+    private fun SignedRequest.withSearchHeaders(): SignedRequest {
+        val now = clock()
+        return copy(
+            headers = headers + mapOf(
+                "x-ss-dp" to "8662",
+                "x-reading-request" to "$now-${Random.nextInt(1, Int.MAX_VALUE)}",
+            ),
+        )
     }
 
     override suspend fun search(keyword: String, filter: ContentFilter, page: Int): SearchResult {
         require(keyword.isNotBlank() && keyword.length <= 80) { "搜索词无效" }
         require(page >= 1) { "页码从 1 起：$page" }
-        // 官网服务端分页：一页固定 10 条（页面自己也是一页 10 条）。界面按两行 10 张一页翻，
-        // 翻页就是换一个 page 参数——不再在客户端拼"整条季线"。
-        val signed = sign("siteSearch", mapOf("keyword" to keyword, "page" to page.toString()))
-        val body = fetchSite(signed)
-        val loaded = diagnostics.stageTimed(DiagnosticsPort.Stage.PARSE, "siteSearch") {
-            Parsers.siteSearchPage(body)
+        return withDevice {
+            val key = SearchKey(keyword, filter)
+            if (page == 1) synchronized(searchLock) { searchCursors.remove(key) }
+            val cursor = if (page == 1) null else synchronized(searchLock) {
+                val saved = searchCursors[key]
+                if (saved != null && saved.page == page - 1 && clock() - saved.updatedAt in 0..SEARCH_SESSION_TTL_MS) {
+                    saved
+                } else {
+                    searchCursors.remove(key)
+                    null
+                }
+            }
+            if (page > 1 && cursor == null) throw UpstreamError.SearchSessionExpired()
+
+            val base = Endpoints[if (filter == ContentFilter.SHORT) "appSearchShort" else "appSearch"]
+            val endpoint = if (cursor == null) base else base.copy(
+                query = base.query + buildList {
+                    if (cursor.searchId.isNotBlank()) add(Fields.Search.SEARCH_ID to cursor.searchId)
+                    if (cursor.passback.isNotBlank()) add(Fields.Search.PASSBACK to cursor.passback)
+                },
+            )
+            val offset = cursor?.offset ?: 0
+            val signed = signWith(endpoint, mapOf("keyword" to keyword, "offset" to offset.toString()))
+                .withSearchHeaders()
+            val body = http.text(signed)
+            val loaded = diagnostics.stageTimed(DiagnosticsPort.Stage.PARSE, base.id) {
+                Parsers.appSearchPage(body)
+            }
+            // 没有前进的 next_offset 不算还有下一页（防游标原地打转）
+            val hasMore = loaded.hasMore && loaded.nextOffset > offset
+            synchronized(searchLock) {
+                searchCursors.remove(key)
+                if (hasMore) {
+                    searchCursors[key] = SearchCursor(
+                        page = page,
+                        offset = loaded.nextOffset,
+                        searchId = loaded.searchId,
+                        passback = loaded.passback,
+                        updatedAt = clock(),
+                    )
+                    searchCursors.evictOldestUntil(SEARCH_SESSION_LIMIT)
+                }
+            }
+            diagnostics.event(
+                "search.results",
+                mapOf(
+                    "chars" to keyword.length,
+                    "page" to page,
+                    "items" to loaded.items.size,
+                    "more" to hasMore,
+                ),
+            )
+            SearchResult(items = loaded.items, page = page, hasMore = hasMore)
         }
-        val cards = Parsers.valid(loaded.cards)
-        val items = Parsers.filterType(cards, filter).map { it.series }
-        diagnostics.event(
-            "search.results",
-            mapOf(
-                "chars" to keyword.length,
-                "page" to loaded.page,
-                "items" to items.size,
-                "pages" to loaded.totalPages,
-            ),
-        )
-        return SearchResult(
-            items = items,
-            page = loaded.page,
-            totalPages = loaded.totalPages,
-            totalCount = loaded.totalCount,
-            hasMore = loaded.hasMore,
-        )
     }
 
     // ---------- 联想 ----------
@@ -216,15 +265,18 @@ class ContentRepository(
     override suspend fun suggest(keyword: String): List<Suggestion> {
         require(keyword.isNotBlank() && keyword.length <= 80) { "联想词无效" }
         // 联想是输入辅助：网络与解析失败静默降级为空列表，不打断输入。
-        // 端点换成官网的联想词接口（免签名、免设备注册），与搜索同一个来源。
-        val signed = sign("suggest", mapOf("keyword" to keyword))
-        // 联想不节流：输入框有 400ms 防抖，逐字都排队反而会拖慢候选
-        val raw = runCatchingIo { http.text(signed) }.getOrElse { return emptyList() }
-        val suggestions = diagnostics.stageTimed(DiagnosticsPort.Stage.PARSE, "suggest") {
-            runCatching { Parsers.suggestList(raw) }.getOrElse {
-                diagnostics.stage(DiagnosticsPort.Stage.PARSE, false, "suggest ${it.javaClass.simpleName}")
-                emptyList()
+        // App 联想端点要设备身份（走 withDevice）；输入框自带 400ms 防抖，这里不再节流。
+        val suggestions = runCatchingIo {
+            withDevice {
+                val signed = signWith(Endpoints["appSuggest"], mapOf("keyword" to keyword)).withSearchHeaders()
+                val raw = http.text(signed)
+                diagnostics.stageTimed(DiagnosticsPort.Stage.PARSE, "appSuggest") {
+                    Parsers.appSuggestList(raw)
+                }
             }
+        }.getOrElse {
+            diagnostics.stage(DiagnosticsPort.Stage.PARSE, false, "suggest ${it.javaClass.simpleName}")
+            emptyList()
         }
         diagnostics.event("suggest.results", mapOf("chars" to keyword.length, "count" to suggestions.size))
         return suggestions
@@ -404,8 +456,11 @@ class ContentRepository(
 
 
     private companion object {
-        /** 官网请求最少间隔：补搜多季时限流的实测安全值（旧行为）。 */
-        const val SITE_INTERVAL_MS = 400L
+        /** 搜索翻页会话有效期：上游 search_id/passback 只在短时间内有效（旧仓库口径 5 分钟）。 */
+        const val SEARCH_SESSION_TTL_MS = 300_000L
+
+        /** 最多同时保留几条搜索会话：用户换关键词/片库就换一条，旧的丢掉即可。 */
+        const val SEARCH_SESSION_LIMIT = 8
 
         /** 补第 1 季时最多试几个候选：一次进页多三次请求已经是极限，不能为了补一季把页面拖成转圈。 */
         const val MAX_FIRST_SEASON_CANDIDATES = 2

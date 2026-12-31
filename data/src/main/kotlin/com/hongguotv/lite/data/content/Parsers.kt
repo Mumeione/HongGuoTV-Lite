@@ -1,6 +1,5 @@
 package com.hongguotv.lite.data.content
 
-import com.hongguotv.core.model.ContentFilter
 import com.hongguotv.core.model.SeasonKeys
 import com.hongguotv.core.model.Series
 import com.hongguotv.core.model.SeriesIds
@@ -17,18 +16,16 @@ internal fun JSONArray.objects(): List<JSONObject> = (0 until length()).mapNotNu
 internal fun JSONObject.str(key: String): String = if (isNull(key)) "" else optString(key, "").trim()
 
 /**
- * 搜索卡片 + 介质判定。[Series] 模型不带介质字段（这是刻意的：介质是筛选条件不是展示属性），
- * 所以漫剧/短剧的过滤必须发生在 JSON 行上，随卡片一起走。
+ * App 内搜索的一页（`/reading/bookapi/search/tab/v`，`tab_type=11` 综合）：
+ * 卡片 + 游标分页事实。上游不给总页数/总条数，只回答「还有没有下一页」与下一页的 offset；
+ * `search_id` / `passback` 必须原样带回下一页请求。
  */
-internal data class Card(val series: Series, val isComic: Boolean)
-
-/** 官网搜索的一页：卡片 + 分页事实（`totalCount` 为 0 表示上游没给总数）。 */
-internal data class SiteSearchPage(
-    val cards: List<Card>,
-    val page: Int,
-    val totalPages: Int,
-    val totalCount: Int,
+internal data class AppSearchPage(
+    val items: List<Series>,
     val hasMore: Boolean,
+    val nextOffset: Int,
+    val searchId: String,
+    val passback: String,
 )
 
 /**
@@ -47,38 +44,10 @@ internal object Parsers {
     )
 
     /**
-     * 卡片：搜索结果里的条目。介质判定（实测 2026-10-18）：celebrities 空 = 漫剧，有演员 = 真人短剧，
-     * 两信号完全吻合；官网与 fqnovel 是同一套内容 ID 体系，celebrities 可直接采信。
-     * 筛选三档语义：ALL=全部 / COMIC=漫剧 / SHORT=短剧（真人剧+AI剧，两者不区分）。
-     */
-    fun card(item: JSONObject): Card {
-        val o = item.optJSONObject(Fields.Card.VIDEO_DATA) ?: item
-        val count = o.optInt(
-            Fields.Card.EPISODE_CNT,
-            o.optJSONObject(Fields.Card.SERIES_EPISODE_INFO)?.optInt(Fields.Card.EPISODE_CNT, 0) ?: 0,
-        )
-        val celebs = o.optJSONArray(Fields.Card.CELEBRITIES)
-        val title = o.str(Fields.Card.SERIES_NAME).ifEmpty { o.str(Fields.Card.SERIES_TITLE).ifEmpty { item.str(Fields.Card.NAME) } }
-        val series = Series(
-            id = o.str(Fields.Card.SERIES_ID),
-            title = title,
-            cover = cleanUrl(o.str(Fields.Card.SERIES_COVER)),
-            intro = o.str(Fields.Card.SERIES_INTRO),
-            badge = o.str(Fields.Card.EPISODE_RIGHT_TEXT).ifEmpty { if (count > 0) "全 $count 集" else "" },
-            // tags 与 category_list 是同一信息的两种形态：前者可能为空/只有 id，
-            // 这时必须退到后者，否则卡片预览的分类会时有时无（维护者实测）。
-            tags = cardTags(o),
-            season = SeasonKeys.seasonNumber(title),
-            episodeCount = count,
-        )
-        return Card(series, isComic = celebs == null || celebs.length() == 0)
-    }
-
-    /**
      * 卡片分类。上游给分类有三种形态，必须按顺序试，少试一种就会丢分类：
      * 1. `tags` 数组（可能为空 / 只有 id）；
      * 2. `category_list` 数组（官网 SSR 用）；
-     * 3. `category_schema`——**字符串形式的 JSON 数组**（plan / 相关作品卡片用，
+     * 3. `category_schema`——**字符串形式的 JSON 数组**（plan / 相关作品 / App 搜索卡片都用它，
      *    旧实现完全没读，于是季线卡片永远没有分类）。
      */
     private fun cardTags(o: JSONObject): String {
@@ -103,67 +72,123 @@ internal object Parsers {
         }
     }
 
-    /** 脏行过滤：id 必须是纯数字、标题非空，按 id 去重。 */
-    fun valid(rows: List<Card>): List<Card> =
-        rows.filter { SeriesIds.ID.matches(it.series.id) && it.series.title.isNotBlank() }.distinctBy { it.series.id }
-
-    fun filterType(rows: List<Card>, filter: ContentFilter): List<Card> = when (filter) {
-        ContentFilter.COMIC -> rows.filter { it.isComic }
-        ContentFilter.SHORT -> rows.filter { !it.isComic }
-        ContentFilter.ALL -> rows
-    }
-
     /**
-     * 官网搜索页（`/api/search/result`）：`searchList` + 分页事实。
+     * App 内搜索一页：`search_tabs[]` 里 `tab_type=11`（综合）的 `data[]` 行。
      *
-     * 这里**不再解析 HTML**：官网 2026-10-23 起换成 React SPA，`_ROUTER_DATA` 整个不再下发，
-     * 页面改调这个 JSON 接口。分页是上游的真实能力（`page` 有效），界面据此一页 10 条地翻。
+     * 行有两种带货形态：
+     * - `show_type=369` 单部剧：行里 `video_data` 是 1 条视频；
+     * - `show_type=612` 系列剧卡：多季放在 `lynx_data.cell_data[].video_data` 里（`lynx_data`
+     *   可能是 JSON 对象或 JSON 字符串，两种都认）。
+     * 其余行（相关搜索、百科等）没有视频，直接跳过。
+     *
+     * 卡片外层给 `title/series_id/cover`，内层 `video_detail` 才给完整的剧名/封面/简介/集数/分类；
+     * 两层合并读取，缺字段时互相兜底。**分类不在这里判**：三档筛选由服务端 `selected_items` 做，
+     * 客户端只原样展示。
      */
-    fun siteSearchPage(body: String): SiteSearchPage {
+    fun appSearchPage(body: String): AppSearchPage {
         val root = runCatching { JSONObject(body) }.getOrElse { throw UpstreamError.Shape("body") }
-        val list = root.optJSONArray(Fields.Site.SEARCH_LIST)
-            ?: throw UpstreamError.Shape(Fields.Site.SEARCH_LIST)
-        return SiteSearchPage(
-            cards = list.objects().map(::card),
-            page = root.intOr(Fields.Site.PAGE_NUM, 1).coerceAtLeast(1),
-            totalPages = root.intOr(Fields.Site.TOTAL_PAGES, 1).coerceAtLeast(1),
-            totalCount = root.intOr(Fields.Site.TOTAL_COUNT, 0).coerceAtLeast(0),
-            hasMore = root.optBoolean(Fields.Site.HAS_MORE, false),
+        Envelopes.failure(root)?.let { throw it }
+        val tabs = root.optJSONArray(Fields.Search.SEARCH_TABS)
+            ?: throw UpstreamError.Shape(Fields.Search.SEARCH_TABS)
+        val tab = tabs.objects().firstOrNull { it.optInt(Fields.Search.TAB_TYPE) == Fields.Search.TAB_SHORT_PLAY }
+            ?: return AppSearchPage(emptyList(), hasMore = false, nextOffset = 0, searchId = "", passback = "")
+        val items = mutableListOf<Series>()
+        for (row in tab.optJSONArray(Fields.Search.DATA)?.objects() ?: emptyList()) {
+            for (video in videosOf(row)) {
+                videoSeries(video)?.let { items += it }
+            }
+        }
+        return AppSearchPage(
+            items = items.filter { SeriesIds.ID.matches(it.id) && it.title.isNotBlank() }.distinctBy { it.id },
+            hasMore = boolOf(tab.opt(Fields.Search.HAS_MORE)),
+            nextOffset = intOf(tab.opt(Fields.Search.NEXT_OFFSET), 0),
+            searchId = tab.str(Fields.Search.SEARCH_ID),
+            passback = tab.str(Fields.Search.PASSBACK),
         )
     }
 
-    /** 上游把计数写成字符串（`"totalCount":"204"`）与数字两种形态都有，按字符串兜一层。 */
-    private fun JSONObject.intOr(key: String, fallback: Int): Int = when (val value = opt(key)) {
+    /** 一行里的全部视频：先 `video_data`，再解 `lynx_data.cell_data[].video_data`（系列剧卡）。 */
+    private fun videosOf(row: JSONObject): List<JSONObject> {
+        val out = mutableListOf<JSONObject>()
+        fun add(raw: Any?) {
+            when (raw) {
+                is JSONArray -> raw.objects().forEach { out += it }
+                is JSONObject -> out += raw
+            }
+        }
+        add(row.opt(Fields.Card.VIDEO_DATA))
+        val lynx = when (val raw = row.opt(Fields.Search.LYNX_DATA)) {
+            is JSONObject -> raw
+            is String -> runCatching { JSONObject(raw) }.getOrNull()
+            else -> null
+        }
+        lynx?.optJSONArray(Fields.Search.CELL_DATA)?.objects()?.forEach { cell ->
+            add(cell.opt(Fields.Card.VIDEO_DATA))
+        }
+        return out
+    }
+
+    /** 一张搜索视频卡 → [Series]。字段缺失/形态不对返回 null（由调用方按脏行丢弃）。 */
+    private fun videoSeries(video: JSONObject): Series? {
+        val detail = video.optJSONObject(Fields.Card.VIDEO_DETAIL)
+        fun text(key: String): String = detail?.str(key).orEmpty().ifEmpty { video.str(key) }
+        val id = text(Fields.Card.SERIES_ID)
+        val title = text(Fields.Card.SERIES_TITLE).ifEmpty { text(Fields.Card.TITLE) }
+        if (!SeriesIds.ID.matches(id) || title.isBlank()) return null
+        val count = intOf(detail?.opt(Fields.Card.EPISODE_CNT) ?: video.opt(Fields.Card.EPISODE_CNT), 0)
+        val rightText = text(Fields.Card.EPISODE_RIGHT_TEXT)
+        val cover = text(Fields.Card.SERIES_COVER).ifEmpty { text(Fields.Card.COVER) }
+        return Series(
+            id = id,
+            title = title,
+            cover = cleanUrl(cover),
+            intro = text(Fields.Card.SERIES_INTRO).ifEmpty { text(Fields.Card.VIDEO_DESC) },
+            badge = if (count > 0) "全 $count 集" else rightText,
+            tags = tagsFromSchema(text(Fields.Card.CATEGORY_SCHEMA)),
+            season = SeasonKeys.seasonNumber(title),
+            episodeCount = count,
+        )
+    }
+
+    private fun tagsFromSchema(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return ""
+        return jsonNames(array).distinct().take(5).joinToString(" · ")
+    }
+
+    /** 上游计数/偏移两种形态都有：数字与数字字符串。 */
+    private fun intOf(value: Any?, fallback: Int): Int = when (value) {
         is Number -> value.toInt()
         is String -> value.trim().toIntOrNull() ?: fallback
         else -> fallback
     }
 
+    /** `has_more` 也有 true/false、1/0、"1"/"true" 三种写法。 */
+    private fun boolOf(value: Any?): Boolean = when (value) {
+        is Boolean -> value
+        is Number -> value.toInt() != 0
+        is String -> value.trim() == "1" || value.trim().equals("true", ignoreCase = true)
+        else -> false
+    }
+
     /**
-     * 官网联想词：`suggest_list[]`。`video_data` 是完整卡片时可以直接进详情，
-     * 空对象时这一条只能当查询词（`word_type` 的后五种都是这样）。
+     * App 联想词：`data.query_result` 是词表（首选），`data.query_result_v2[].name` 是带内容 ID 的完整形态
+     * （兜底）。联想只是输入辅助，这里统一产出 [Suggestion.keyword] 供输入框候选点击后直接搜索。
      */
-    fun suggestList(body: String): List<Suggestion> {
+    fun appSuggestList(body: String): List<Suggestion> {
         val root = runCatching { JSONObject(body) }.getOrElse { throw UpstreamError.Shape("body") }
-        val rows = root.optJSONArray(Fields.Suggest.SUGGEST_LIST)?.objects() ?: return emptyList()
-        return rows.mapNotNull { row ->
-            val video = row.optJSONObject(Fields.Suggest.VIDEO_DATA)
-            val id = video?.str(Fields.Suggest.SERIES_ID).orEmpty()
-            val name = row.str(Fields.Suggest.NAME)
-                .ifEmpty { row.optJSONArray(Fields.Suggest.DISPLAY_WORDS)?.optString(0).orEmpty() }
-            if (name.isBlank()) return@mapNotNull null
-            val target = if (SeriesIds.ID.matches(id)) {
-                Series(
-                    id = id,
-                    title = name,
-                    cover = cleanUrl(video?.str(Fields.Card.SERIES_COVER).orEmpty()),
-                    badge = video?.str(Fields.Card.EPISODE_RIGHT_TEXT).orEmpty(),
-                )
-            } else {
-                null
+        Envelopes.failure(root)?.let { throw it }
+        val data = root.optJSONObject(Fields.Suggest.DATA) ?: return emptyList()
+        val words = data.optJSONArray(Fields.Suggest.QUERY_RESULT)?.let { array ->
+            (0 until array.length()).mapNotNull { index ->
+                array.optString(index, "").trim().takeIf { it.isNotEmpty() }
             }
-            Suggestion(name, target)
-        }.distinctBy { it.keyword }
+        }.orEmpty().ifEmpty {
+            data.optJSONArray(Fields.Suggest.QUERY_RESULT_V2)?.objects().orEmpty()
+                .map { it.str(Fields.Suggest.NAME).trim() }
+                .filter { it.isNotEmpty() }
+        }
+        return words.filter { it.length <= 80 }.distinct().take(10).map { Suggestion(it, null) }
     }
 
     /**

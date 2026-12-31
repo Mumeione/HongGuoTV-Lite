@@ -272,42 +272,34 @@ internal class SearchPage(host: CatalogFeature) : CatalogPage(host, CatalogTab.S
 
         searchJob?.cancel()
         searchJob = scope.launch {
+            // 翻页途中搜索会话过期会回到第 1 页重搜：之后按"第 1 页失败"的规则展示错误
+            var asFirstPage = firstPage
             try {
                 if (firstPage) {
-                    val result = host.content.search(clean, filter, 1)
-                    if (model.keyword != clean) return@launch
-                    model.absorb(result)
-                    // 完整剧名：先补季线，季线到手（或确认没有）再**一次性提交窗口**。
-                    // 先提交网页结果再替换成季线，用户会看到"卡一下、少了很多选项"；
-                    // 命中锚点说明这条搜索的目的就是只看这部剧，中间那十张不必上屏。
-                    // 只捕 UpstreamError 不用 runCatching：取消必须原样传播。
-                    // 单季剧（<2 季）没有"线"可言，保持网页结果。
-                    val anchor = model.anchor()
-                    if (anchor != null) {
-                        render()
-                        val line = try {
-                            host.content.seasons(anchor.id, anchor)
-                        } catch (error: UpstreamError) {
-                            null
-                        }
-                        if (model.keyword != clean) return@launch
-                        if (line != null && line.seasons.size >= 2) model.setSeasonLine(line.seasons)
-                    }
-                    model.loading = false
-                    presentAndRender(1)
+                    loadFirstPage(clean, filter)
                 } else {
-                    // 翻页：窗口缺数据才补拉（按服务端顺序，去重要求前面的页在场）
-                    while (!model.hasWindow(page)) {
-                        val next = model.nextServerPage() ?: break
-                        val fetched = host.content.search(clean, filter, next)
+                    try {
+                        // 翻页：窗口缺数据才补拉（按服务端顺序，去重要求前面的页在场）
+                        while (!model.hasWindow(page)) {
+                            val next = model.nextServerPage() ?: break
+                            val fetched = host.content.search(clean, filter, next)
+                            if (model.keyword != clean) return@launch
+                            model.absorb(fetched)
+                        }
+                        presentAndRender(page)
+                    } catch (expired: UpstreamError.SearchSessionExpired) {
                         if (model.keyword != clean) return@launch
-                        model.absorb(fetched)
+                        // App 搜索的翻页凭据只在短时间内有效：过期就回到第 1 页重搜，不把当前页换成错误
+                        asFirstPage = true
+                        toast("搜索已过期，已回到第 1 页")
+                        model.clearResult()
+                        model.keyword = clean
+                        loadFirstPage(clean, filter)
                     }
-                    presentAndRender(page)
                 }
             } catch (error: UpstreamError) {
                 if (model.keyword != clean) return@launch
-                if (firstPage) {
+                if (asFirstPage) {
                     model.error = error
                 } else {
                     // 翻页失败：保留当前页，只提示一句。换成一屏错误等于把用户已看到的结果扔掉
@@ -324,6 +316,32 @@ internal class SearchPage(host: CatalogFeature) : CatalogPage(host, CatalogTab.S
         }
     }
 
+    /**
+     * 第 1 页：取结果 → 完整剧名命中锚点则补季线聚合（失败静默回退结果）→ 一次性提交窗口。
+     *
+     * 先提交结果再替换成季线，用户会看到"卡一下、少了很多选项"；命中锚点说明这条搜索的
+     * 目的就是只看这部剧，中间的杂项不必上屏。只捕 UpstreamError 不用 runCatching：取消必须原样传播。
+     * 单季剧（<2 季）没有"线"可言，保持搜索结果。
+     */
+    private suspend fun loadFirstPage(clean: String, filter: ContentFilter) {
+        val result = host.content.search(clean, filter, 1)
+        if (model.keyword != clean) return
+        model.absorb(result)
+        val anchor = model.anchor()
+        if (anchor != null) {
+            render()
+            val line = try {
+                host.content.seasons(anchor.id, anchor)
+            } catch (error: UpstreamError) {
+                null
+            }
+            if (model.keyword != clean) return
+            if (line != null && line.seasons.size >= 2) model.setSeasonLine(line.seasons)
+        }
+        model.loading = false
+        presentAndRender(1)
+    }
+
     /** 窗口切到 [target]、光标交给第一张卡（用户按翻页/搜索是要看结果，不是要回到搜索框）。 */
     private fun presentAndRender(target: Int) {
         model.present(target, settings().seasonSortAsc)
@@ -331,10 +349,15 @@ internal class SearchPage(host: CatalogFeature) : CatalogPage(host, CatalogTab.S
         render()
     }
 
-    /** 翻页：窗口在手直接内存切换，缺数据才走 [runSearch] 的补拉路径。 */
+    /** 翻页：上一页/下一页；数据在手就只做内存滑窗，缺数据才走 [runSearch] 的补拉路径。 */
     private fun goPage(delta: Int) {
-        val target = (model.page + delta).coerceIn(1, model.pageCount)
-        if (target == model.page && model.items.isNotEmpty()) return
+        val target = if (delta < 0) {
+            if (model.page <= 1) return
+            model.page - 1
+        } else {
+            if (!model.hasNext) return
+            model.page + 1
+        }
         runSearch(model.keyword, settings().filter, target)
     }
 
@@ -539,13 +562,14 @@ internal class SearchPage(host: CatalogFeature) : CatalogPage(host, CatalogTab.S
         continueHeader.visibility = if (showContinue) View.VISIBLE else View.GONE
         continueGrid.visibility = if (showContinue) View.VISIBLE else View.GONE
         resultGrid.visibility = if (showResult) View.VISIBLE else View.GONE
-        // 翻页行只要"搜过且多页"就在（页脚）：结果为空的那一页也要留着它，否则用户翻不回去。
-        // 等季线的那一帧除外：那时页数是网页口径，季线到手会变，先不画。
+        // 翻页行只要"搜过且有下一页（或不在第 1 页）"就在（页脚）：结果为空的那一页也要留着它，
+        // 否则用户翻不回去。等季线的那一帧除外：那时页数还是搜索口径，季线到手会变，先不画。
+        // 非聚合态 App 搜索不返回总页数，页码文案只写「第 N 页」；聚合态用季线的季数/页数。
         val showPager = error == null && model.hasSearched && !awaitingSeasonLine() &&
-            (model.pageCount > 1 || model.page > 1)
+            (model.page > 1 || model.hasNext)
         if (showPager) {
             pager.show(
-                CatalogText.searchRange(model.page, model.pageCount, model.estimatedTotal),
+                CatalogText.searchRange(model.page, model.pageCount, model.knownTotal ?: 0),
                 hasPrev = model.page > 1,
                 hasNext = model.hasNext,
             )

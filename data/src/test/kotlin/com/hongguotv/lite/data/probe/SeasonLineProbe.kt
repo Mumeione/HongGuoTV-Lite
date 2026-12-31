@@ -74,10 +74,7 @@ class SeasonLineProbe {
         println()
         println("==================== [$keyword] ====================")
         val result = searchWithRetry(content, keyword) ?: return
-        println(
-            "[SEARCH] page=${result.page}/${result.totalPages} total=${result.totalCount} " +
-                "items=${result.items.size}",
-        )
+        println("[SEARCH] page=${result.page} hasMore=${result.hasMore} items=${result.items.size}")
         result.items.forEach { card ->
             println(
                 "  card ${card.id} | title='${card.title}' | season=${card.season} | " +

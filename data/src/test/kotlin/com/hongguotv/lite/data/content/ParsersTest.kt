@@ -15,110 +15,125 @@ import org.junit.Test
 /** 上游 JSON → 模型的映射规则，样本结构与旧仓库测试一致（行为基准）。 */
 class ParsersTest {
 
-    // ---------- 搜索卡片 ----------
+    // ---------- App 内搜索（tab_type=11 综合） ----------
 
-    private fun cardJson(id: String, title: String, celebs: Boolean) = JSONObject()
-        .put("series_id", id).put("series_name", title)
-        .put("celebrities", if (celebs) JSONArray().put(JSONObject().put("nickname", "某演员")) else JSONArray())
+    private fun appVideo(
+        id: String,
+        title: String,
+        count: Int = 81,
+        cover: String = "https://p3-reading-sign.fqnovelpic.com/novel-pic/abc~tplv-81nmtwyey9-superreso-aifit:600:0.image?lk3s=x&x-expires=1&x-signature=y",
+        schema: String = """[{"name":"古装"},{"name":"玄幻"}]""",
+    ) = JSONObject()
+        .put("series_id", id).put("title", title).put("episode_cnt", count).put("cover", cover)
+        .put("video_detail", JSONObject().put("series_id", id).put("series_title", title)
+            .put("episode_cnt", count).put("series_cover", cover).put("series_intro", "简介")
+            .put("episode_right_text", "共$count 集").put("category_schema", schema))
 
-    @Test
-    fun celebritiesEmptyMeansComic() {
-        assertTrue(Parsers.card(cardJson("1", "漫剧甲", celebs = false)).isComic)
-        assertFalse(Parsers.card(cardJson("2", "真人乙", celebs = true)).isComic)
-    }
-
-    @Test
-    fun validDropsDirtyRowsAndDedupes() {
-        val rows = listOf(
-            Card(Series("1", "剧一"), true),
-            Card(Series("abc", "非数字 id"), true),
-            Card(Series("2", ""), true),
-            Card(Series("1", "剧一重复"), true),
-            Card(Series("3", "剧三"), true),
-        )
-        assertEquals(listOf("1", "3"), Parsers.valid(rows).map { it.series.id })
-    }
-
-    @Test
-    fun filterTypeSplitsByMedia() {
-        val rows = listOf(
-            Card(Series("1", "漫剧甲"), true),
-            Card(Series("2", "真人乙"), false),
-            Card(Series("3", "漫剧丙"), true),
-        )
-        assertEquals(listOf("1", "3"), Parsers.filterType(rows, ContentFilter.COMIC).map { it.series.id })
-        assertEquals(listOf("2"), Parsers.filterType(rows, ContentFilter.SHORT).map { it.series.id })
-        assertEquals(3, Parsers.filterType(rows, ContentFilter.ALL).size)
-    }
-
-    // ---------- 官网搜索接口 ----------
-
-    private fun searchBody(items: List<JSONObject>, page: Int = 1, pages: Int = 1, total: Int = items.size, hasMore: Boolean = false): String =
-        JSONObject()
-            .put("searchList", JSONArray(items))
-            .put("pageNum", page)
-            .put("totalPages", pages)
-            .put("totalCount", total.toString())
-            .put("hasMore", hasMore)
-            .toString()
-
-    @Test
-    fun siteSearchPageReadsCardsAndPaging() {
-        val page = Parsers.siteSearchPage(searchBody(
-            items = listOf(cardJson("1", "万妖图录传第一季", celebs = false), cardJson("2", "万妖图录传第二季", celebs = false)),
-            page = 2,
-            pages = 21,
-            total = 204,
-            hasMore = true,
+    private fun appBody(
+        rows: List<JSONObject>,
+        hasMore: Boolean = false,
+        nextOffset: Int = 0,
+        searchId: String = "",
+        passback: String = "",
+    ): String = JSONObject()
+        .put("code", 0)
+        .put("search_tabs", JSONArray().put(
+            JSONObject().put("tab_type", 11).put("title", "综合")
+                .put("has_more", hasMore).put("next_offset", nextOffset)
+                .put("search_id", searchId).put("passback", passback)
+                .put("data", JSONArray(rows)),
         ))
-        assertEquals(listOf("1", "2"), page.cards.map { it.series.id })
-        assertEquals(2, page.page)
-        assertEquals(21, page.totalPages)
-        assertEquals(204, page.totalCount)
+        .toString()
+
+    @Test
+    fun appSearchPageReadsSingleAndSeriesCards() {
+        val seriesCard = JSONObject().put(
+            "lynx_data",
+            JSONObject().put("cell_data", JSONArray(listOf(
+                JSONObject().put("video_data", JSONArray().put(appVideo("2", "万妖图录传第二季", 53))),
+                JSONObject().put("video_data", JSONArray().put(appVideo("3", "万妖图录传第三季", 58))),
+            ))),
+        )
+        val page = Parsers.appSearchPage(appBody(
+            rows = listOf(
+                JSONObject().put("show_type", 369).put("video_data", JSONArray().put(appVideo("1", "万妖图录传第一季"))),
+                JSONObject().put("show_type", 462).put("book_data", JSONArray()).put("book_id", "x"),
+                seriesCard,
+                // 重复的 id 只留第一张；脏 id / 空标题丢弃
+                JSONObject().put("video_data", JSONArray().put(appVideo("1", "重复第一季"))),
+                JSONObject().put("video_data", JSONArray().put(appVideo("bad", "脏 id"))),
+                JSONObject().put("video_data", JSONArray().put(JSONObject().put("series_id", "9").put("title", ""))),
+            ),
+            hasMore = true,
+            nextOffset = 6,
+            searchId = "####11@20261231161740",
+            passback = "6",
+        ))
+        assertEquals(listOf("1", "2", "3"), page.items.map { it.id })
+        assertEquals("万妖图录传第一季", page.items[0].title)
+        assertEquals("全 81 集", page.items[0].badge)
+        assertEquals(81, page.items[0].episodeCount)
+        assertEquals("简介", page.items[0].intro)
+        assertEquals("古装 · 玄幻", page.items[0].tags)
+        assertEquals(listOf(1, 2, 3), page.items.map { it.season })
+        assertTrue("封面签名/变体参数原样保留（非 HEIC 不换变体）", page.items[0].cover.endsWith("x-signature=y"))
         assertTrue(page.hasMore)
+        assertEquals(6, page.nextOffset)
+        assertEquals("####11@20261231161740", page.searchId)
+        assertEquals("6", page.passback)
     }
 
     @Test
-    fun siteSearchPageAcceptsNumericCountersAsWellAsStrings() {
-        val body = JSONObject()
-            .put("searchList", JSONArray())
-            .put("pageNum", 3)
-            .put("totalPages", 5)
-            .put("totalCount", 42)
+    fun appSearchPageAcceptsLynxDataAsAJsonString() {
+        val lynx = JSONObject().put("cell_data", JSONArray().put(
+            JSONObject().put("video_data", JSONArray().put(appVideo("2", "万妖图录传第二季", 53))),
+        ))
+        val body = JSONObject().put("code", "0").put("search_tabs", JSONArray().put(
+            JSONObject().put("tab_type", 11).put("has_more", 1).put("next_offset", "20")
+                .put("data", JSONArray().put(JSONObject().put("lynx_data", lynx.toString()))),
+        )).toString()
+        val page = Parsers.appSearchPage(body)
+        assertEquals(listOf("2"), page.items.map { it.id })
+        assertTrue("数字/字符串两种 has_more 都认", page.hasMore)
+        assertEquals(20, page.nextOffset)
+    }
+
+    @Test
+    fun appSearchPageReturnsEmptyWhenShortPlayTabIsMissing() {
+        val body = JSONObject().put("code", 0).put("search_tabs", JSONArray().put(JSONObject().put("tab_type", 29)))
             .toString()
-        val page = Parsers.siteSearchPage(body)
-        assertEquals(3, page.page)
-        assertEquals(5, page.totalPages)
-        assertEquals(42, page.totalCount)
+        val page = Parsers.appSearchPage(body)
+        assertTrue(page.items.isEmpty())
+        assertFalse(page.hasMore)
     }
 
     @Test
-    fun siteSearchPageRequiresTheSearchList() {
-        assertThrows(UpstreamError.Shape::class.java) { Parsers.siteSearchPage("""{"totalPages":1}""") }
+    fun appSearchPageRequiresSearchTabsAndRejectsAFailureEnvelope() {
+        assertThrows(UpstreamError.Shape::class.java) { Parsers.appSearchPage("""{"code":0}""") }
+        assertThrows(UpstreamError.Shape::class.java) { Parsers.appSearchPage("<!doctype html><html></html>") }
+        assertThrows(UpstreamError.RiskControl::class.java) { Parsers.appSearchPage("""{"code":110001,"message":"risk"}""") }
+    }
+
+    // ---------- App 联想 ----------
+
+    @Test
+    fun appSuggestListReadsQueryResultWords() {
+        val body = JSONObject().put("code", 0).put("data", JSONObject()
+            .put("query_result", JSONArray(listOf("万妖图录传第一季", "万妖图录传", "万妖图录")))
+            .put("query_result_v2", JSONArray().put(JSONObject().put("name", "不该用到")))).toString()
+        val list = Parsers.appSuggestList(body)
+        assertEquals(listOf("万妖图录传第一季", "万妖图录传", "万妖图录"), list.map { it.keyword })
+        assertTrue("纯词条联想没有直达目标", list.all { it.target == null })
     }
 
     @Test
-    fun siteSearchPageRejectsANonJsonBody() {
-        // 上游把接口换回 HTML 是"结构变了"，不是"没有结果"
-        assertThrows(UpstreamError.Shape::class.java) { Parsers.siteSearchPage("<!doctype html><html></html>") }
-    }
-
-    // ---------- 官网联想词 ----------
-
-    @Test
-    fun suggestListKeepsSeriesCardsAndPlainWords() {
-        val body = JSONObject().put("suggest_list", JSONArray(listOf(
-            JSONObject().put("name", "万妖图录传第一季").put("keyword", "7621200213801176126")
-                .put("video_data", JSONObject().put("series_id", "7621200213801176126")
-                    .put("series_cover", "https://img.example/a.jpg").put("episode_right_text", "全81集")),
-            JSONObject().put("name", "万妖图录").put("keyword", "万妖图录")
-                .put("video_data", JSONObject()),
-        ))).toString()
-        val list = Parsers.suggestList(body)
-        assertEquals(listOf("万妖图录传第一季", "万妖图录"), list.map { it.keyword })
-        assertEquals("7621200213801176126", list[0].target?.id)
-        assertEquals("全81集", list[0].target?.badge)
-        assertTrue("空 video_data 只能当查询词", list[1].target == null)
+    fun appSuggestListFallsBackToV2NamesAndDropsBlank() {
+        val body = JSONObject().put("code", 0).put("data", JSONObject()
+            .put("query_result", JSONArray())
+            .put("query_result_v2", JSONArray(listOf(
+                JSONObject().put("name", "万妖图录传"), JSONObject().put("name", "  "), JSONObject().put("name", "万妖图录传"),
+            )))).toString()
+        assertEquals(listOf("万妖图录传"), Parsers.appSuggestList(body).map { it.keyword })
     }
 
     // ---------- plan 季线 ----------
