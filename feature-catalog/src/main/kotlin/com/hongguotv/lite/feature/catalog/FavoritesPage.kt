@@ -109,8 +109,8 @@ internal class FavoritesPage(host: CatalogFeature) : CatalogPage(host, CatalogTa
     /**
      * 按钮的两个动作共用一个焦点项：平时「检查更新」，被风控之后变「重新注册」。
      *
-     * 被风控时"重试"是死路——同一台设备再问一次还是被拦；自动换新又有 12 小时冷却，
-     * 冷却期内静默返回 null。所以那一刻按钮必须换成唯一能推进的动作。
+     * 被风控时"重试"是死路——同一台设备再问一次还是被拦，所以那一刻按钮必须换成
+     * 唯一能推进的动作（手动换一台设备）。
      */
     private fun onCheckPressed() {
         if (host.lastCheckFailure == CheckFailure.RISK_CONTROL) startReRegister() else startCheck(force = true)

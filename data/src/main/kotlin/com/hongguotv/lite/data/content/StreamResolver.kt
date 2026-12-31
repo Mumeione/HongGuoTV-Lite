@@ -23,15 +23,14 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 /**
- * 取流：批量端点优先，端点级失败回退旧的单 vid 端点。
+ * 取流（V5 单 vid，`multi_video_model/player/v1`）：一次 `stream()` 只发当前一集。
  *
- * 单独成类是因为它自己带四份状态（结果缓存 / 分集顺序 / 连续失败数 / 停用截止），
- * 而 [ContentRepository] 的其余部分（搜索、详情、季线）都是无状态映射；混在一起时
- * 改取流总要碰同一个文件里的无关代码。
+ * 单独成类是为了把取流的失败链（空体重签 → 换设备 ≤2 台、限流退避、网络换备源）与
+ * [ContentRepository] 的其余部分（搜索、详情、季线）分开。
  *
- * 回退只认**端点级**问题：结构变了、HTTP 错、连不通。风控（空体 / 风控码）是设备被拦，
- * 换端点拿不到不同的结果；解密失败是内容本身，同样不换。网络抖动只影响这一次，
- * 不计入"端点坏了"的连续次数——否则电视 Wi-Fi 抖两下就要在旧端点上待十分钟。
+ * 空体（200 + 空 body）是同设备重签一次仍空就换一台设备重试（最多 2 台）；
+ * 限流按退避重发同一份已签名请求；结构/HTTP/业务码不重试、不换设备。网络抖动只影响这一次，
+ * 换备源重签一次（退避预算共用）。
  */
 internal class StreamResolver(
     private val http: HttpTransport,
@@ -158,7 +157,7 @@ internal class StreamResolver(
 
 
     /**
-     * 桶 → 流信息。桶内自带 `video_list` 时直接用它（批量端点就是这样），
+     * 桶 → 流信息。桶内自带 `video_list` 时直接用它（V5 正常形状），
      * 没有时才走 `fallback_api` 二跳；只有 `dynamic_video_list` 的 DASH 形态单独报出来。
      */
     private suspend fun parseEntry(entry: JSONObject, maxHeight: Int, diag: DiagnosticsPort): StreamInfo {

@@ -11,11 +11,10 @@ data class SignedRequest(
 )
 
 /**
- * 端点 → 请求。两套实现对应 [SignerKind]，由端点表的 `signer` 字段选择。
+ * 端点 → 请求。各套实现对应 [SignerKind]，由端点表的 `signer` 字段选择。
  *
- * 为什么要有这个接口：带签名的 App 接口与无签名的官网接口在 query 组成、头集合上
- * 完全不同，而"哪个端点用哪套"是上游的事实，不该分散在调用点的分支里。
- * 换策略时改表一行，调用方不动。
+ * 为什么要有这个接口：不同签名通道的 query 组成、头集合完全不同，而"哪个端点用哪套"
+ * 是上游的事实，不该分散在调用点的分支里。换策略时改表一行，调用方不动。
  */
 interface RequestSigner {
     val kind: SignerKind
@@ -107,8 +106,9 @@ class FullSuiteSigner internal constructor(
 }
 
 /**
- * 官网 SSR 用：无签名、无公共常量，query 原样拼接（值经 [urlEncode]）。
- * 风控只看 UA 与请求频率——节流是调用方（data 层）的职责，签名层不管。
+ * 无签名通道：不带任何签名头，query 原样拼接（值经 [urlEncode]）。
+ * 目前端点表里只有设备注册声明 `none`，而注册请求由 `DeviceRegister` 自建、不走这里；
+ * 保留它是为了签名注册表的完整性（[SignerKind.NONE] 仍要有实现）。
  *
  * UA 仍然带**注册档案那份**（平板机型 + 对应 Android 版本）：无签名不等于可以
  * 用另一台设备的身份，同一个 App 在服务端看来必须始终是同一台机器。
@@ -170,7 +170,7 @@ class SignerRegistry(
     fun sign(endpointId: String, values: Map<String, String>): SignedRequest =
         forEndpoint(endpointId).sign(Endpoints[endpointId], values)
 
-    /** 自带 body 的端点（取流批量）：body 由 data 层拼，签名与压缩都在这条路上完成。 */
+    /** 自带 body 的端点（V5 取流）：body 由 data 层拼，签名与压缩都在这条路上完成。 */
     fun sign(endpointId: String, values: Map<String, String>, body: ByteArray?): SignedRequest =
         forEndpoint(endpointId).signWithBody(Endpoints[endpointId], values, body)
 

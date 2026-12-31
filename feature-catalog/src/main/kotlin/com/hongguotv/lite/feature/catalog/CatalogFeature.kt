@@ -37,7 +37,7 @@ class CatalogFeature(
     val navigator: Navigator,
     /**
      * 设备身份的手动出口：收藏页在被风控时把「检查更新」换成「重新注册」。
-     * 自动换新走 [ContentPort] 内部，那条路有 12 小时冷却，冷却期内是静默失败的。
+     * 自动换新走 [ContentPort] 内部（平台要求换设备或取流空体时按上限触发）。
      */
     val devices: DevicePort,
     /** 更新检查端口（设置页的「检查更新」行）；安装动作经 [onInstallApk] 回到 app 层。 */
@@ -211,7 +211,7 @@ internal class SearchModel {
     var error: Throwable? = null
     var hasSearched: Boolean = false
 
-    /** 季线整段，存储序 = 新→旧（默认展示序）。空 = 未聚合（纯网页结果）。 */
+    /** 季线整段，存储序 = 新→旧（默认展示序）。空 = 未聚合（纯搜索结果）。 */
     var seasons: List<Series> = emptyList()
         private set
 

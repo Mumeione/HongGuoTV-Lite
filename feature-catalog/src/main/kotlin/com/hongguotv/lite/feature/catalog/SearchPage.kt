@@ -145,7 +145,7 @@ internal class SearchPage(host: CatalogFeature) : CatalogPage(host, CatalogTab.S
         }
         body.addView(suggestRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        // 翻页行：官网服务端分页 + 内存滑窗，一页 10 张。
+        // 翻页行：App 搜索游标分页 + 内存滑窗，一页 10 张。
         // 位置在**结果网格之后、与卡片同层**（2026-10-24 口径）：信息栏出现/收起不再
         // 推它上下，翻了十个都没有想要的才往下翻到「下一页」。
         pager = PagerRow(ui, prevLabel = "‹ 上一页", nextLabel = "下一页 ›").apply {

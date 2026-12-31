@@ -9,11 +9,8 @@ import java.util.UUID
 
 /**
  * 播放取流（`/novel/player/multi_video_model/player/v1`）的 V5 签名。
- *
- * 与通用端点（[Signer]）差在三处，都是上游 2026-11-16 起的硬要求：
- * 1. query 是 29 项固定顺序（`_rticket` 占第 4 位、**没有 `ts`**、无遥测块/klink_egdi）；
- * 2. body 先 gzip，签名与 `x-ss-stub` 都覆盖压缩后的字节；
- * 3. 只发 V5 头（`x-khronos`/`x-helios`/`x-medusa`/`x-ss-stub` 等），**不发** `x-argus`/`x-ladon`/`x-gorgon`。
+ * query 顺序、gzip body 与 V5 头集合的口径见 PROTOCOL.md「取流」；与通用端点（[Signer]）的差异
+ * 都在这里就地实现（不再走通用签名器的公共 query / 头集合）。
  */
 class PlaybackV5Signer internal constructor(
     private val identity: DeviceIdentity,

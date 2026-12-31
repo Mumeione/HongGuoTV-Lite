@@ -7,7 +7,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 无签名通道：官网 SSR 请求的 URL 拼装 + "UA 也必须是注册档案那份"。 */
+/** 无签名通道：query 原样拼装的 URL + "UA 也必须是注册档案那份"。 */
 class PlainSignerTest {
 
     private fun endpoint(json: String): Endpoint =

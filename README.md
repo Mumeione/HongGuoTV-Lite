@@ -28,9 +28,21 @@
 
 ## 界面
 
-| 搜索                         | 收藏                            | 选季                            | 选集                              |
-| -------------------------- | ----------------------------- | ----------------------------- | ------------------------------- |
-| ![搜索页](docs/UI/search.jpg) | ![收藏页](docs/UI/favorites.jpg) | ![收藏详情选季](docs/UI/series.jpg) | ![剧集详情选集](docs/UI/episodes.jpg) |
+### 搜索
+
+![搜索页](docs/UI/search.jpg)
+
+### 收藏
+
+![收藏页](docs/UI/favorites.jpg)
+
+### 选季
+
+![收藏详情选季](docs/UI/series.jpg)
+
+### 选集
+
+![剧集详情选集](docs/UI/episodes.jpg)
 
 ## 范围之外
 

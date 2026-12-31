@@ -21,7 +21,8 @@
   移植自 **beilunyang/openhongguo** 0.4.2（Apache-2.0）：
   - 上游仓库：https://github.com/beilunyang/openhongguo
   - 许可全文：`licenses/LICENSE.openhongguo`（Apache-2.0；与 GPL-3.0-only 兼容，保留原声明）
-  - 移植范围：`core/protocol/{F13V5,MedusaV5,HeliosV5,GorgonV5,PlaybackV5Aes,PlaybackV5Signer,Signer,V5Tables}.kt`；
+  - 移植范围：`core/protocol/{F13V5,MedusaV5,HeliosV5,GorgonV5,PlaybackV5Aes,PlaybackV5Signer,Signer,V5Tables}.kt`、
+    `Bytes.kt` 的 `getIv`、`MultiVideoRequest.kt` 的播放请求体字段序；
     签名黄金向量（`core/src/test/resources/protocol/v5/`）取自其 `internal/protocol/sign/testdata`。
 - 工程骨架思想源自旧仓库；旧仓库骨架派生自 @react-native-tvos/template-tv 0.81.0-0（MIT，版本号取自旧仓库 `vendor/NOTICE.md` 的记载），许可全文见 `licenses/LICENSE.template-tv`。
 

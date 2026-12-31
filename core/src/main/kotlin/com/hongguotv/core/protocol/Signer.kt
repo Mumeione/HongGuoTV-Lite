@@ -7,12 +7,8 @@ import java.net.URLEncoder
 import java.security.SecureRandom
 
 /**
- * 内容端点的完整签名套件（V5）：
- * - x-medusa：v04.10.03，真机 36 字段信封、field 21=369、flags 全零；
- * - x-helios：license `646637794`；
- * - x-gorgon：flags 版（key 取 field 10 前两字节）；
- * - x-argus / x-ladon：**四字节时间戳占位**——通用端点上游仍接受，openhongguo 也这么发；
- * - `_rticket` 逐毫秒步进，直到 x-medusa field 13 命中已实现分支（5 或 12）。
+ * 内容端点的完整签名套件（V5 签名族：x-medusa / x-helios / x-gorgon + argus/ladon 占位）。
+ * 字段口径与头集合见 PROTOCOL.md「签名」。
  *
  * 播放取流不走这里（见 [PlaybackV5Signer]：不带 argus/ladon/gorgon）。
  */
@@ -28,7 +24,7 @@ internal class Signer private constructor(
     private val clock: () -> Long,
     private val random: () -> Double,
 ) {
-    /** 测试用：固定时钟与随机源，身份是内置的那一对（签名样本 oracle 就是按它生成的）。 */
+    /** 测试用：固定时钟与随机源，档案用 [DeviceProfile.SIGNING_SAMPLE]（EndpointSigningTest 等钉住签名输出）。 */
     constructor(
         clock: () -> Long = System::currentTimeMillis,
         random: () -> Double = Math::random,

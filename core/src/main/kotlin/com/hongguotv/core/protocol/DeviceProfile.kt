@@ -64,7 +64,7 @@ data class DeviceProfile(
     /** 签名 query 里的分辨率写法（`*` 而不是 `x`）。 */
     val signingResolution: String get() = resolution.replace('x', '*')
 
-    /** 签名请求的 UA（内容端点 / 取流 / 配套画像共用）。 */
+    /** 签名请求的 UA（内容端点与取流第二跳共用）。 */
     val userAgent: String
         get() = "$packageName/$versionCode (Linux; U; Android $osVersion; $uaLocale; $model; Build/$buildId;tt-ok/3.12.13.20)"
 
@@ -83,8 +83,8 @@ data class DeviceProfile(
          * 被拦，换 IP 与新身份均无效），怀疑指纹级聚类标记——整条撤下，暂不再发。
          */
         val TABLETS: List<DeviceProfile> = listOf(
-            // 华硕 ZenPad 3S 10（Z500M，2017）：Android 7.0 / API 24 —— 2026-10-31 起的新默认，
-            // 从未向服务端发过
+            // 华硕 ZenPad 3S 10（Z500M，2017）：Android 7.0 / API 24 —— 2026-10-31 起的新默认
+            // （替换退役的 SM-T580）
             DeviceProfile(
                 model = "Z500M",
                 brand = "asus",
@@ -160,10 +160,9 @@ data class DeviceProfile(
         val DEFAULT: DeviceProfile = TABLETS.first()
 
         /**
-         * 旧签名样本（`signing.json`）对应的手机档案。
+         * 签名测试用的手机档案（`Signer` / `EndpointSigningTest` 的固定构造）。
          *
-         * **只给 `Signer(clock, random)` 的测试构造用**：那份样本是用这台手机 + 7.1.3.32
-         * 生成的，换机型或版本都会让 x-medusa 的期望值全部失效。生产永远从 [TABLETS] 取档案。
+         * 版本名与版本号钉在样本口径上，**别跟着渠道口径改**；生产永远从 [TABLETS] 取档案。
          */
         internal val SIGNING_SAMPLE: DeviceProfile = DeviceProfile(
             model = "25053RT47C",

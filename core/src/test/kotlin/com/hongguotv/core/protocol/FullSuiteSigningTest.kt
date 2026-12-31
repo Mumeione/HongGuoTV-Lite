@@ -6,11 +6,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 完整签名套件的**请求组装**测试。
- *
- * [SignerTest] 只覆盖四个底层原语（hash / gorgon / helios / medusa）的向量比对，
- * 不覆盖 `sign()` 本身的组装逻辑：128 次 `_rticket` 试探、头集合、body 指纹。
- * 这一层出一个错，搜索与详情就会全线 403，而底层原语测试依然全绿。
+ * 完整签名套件的**请求组装**测试：头集合（带/不带 body）与 `_rticket` 步进命中已实现 field 13 分支。
+ * 底层原语与 SDK 向量比对在 [V5SigningTest]。
  */
 class FullSuiteSigningTest {
 

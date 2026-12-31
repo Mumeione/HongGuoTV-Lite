@@ -8,7 +8,7 @@ import java.net.URLEncoder
 fun urlEncode(value: String): String =
     URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20").replace("%7E", "~")
 
-/** 端点用哪套签名。两套的 query 组成与头集合完全不同，混用会被风控判为异常并返回 200 空体。 */
+/** 端点用哪套签名。各套的 query 组成与头集合完全不同，混用会被风控判为异常并返回 200 空体。 */
 enum class SignerKind(val id: String) {
     /** 完整套件：x-gorgon + x-helios + x-medusa + x-ladon + x-argus，query 含 ts（V5 签名族）。 */
     FULL("full"),
@@ -16,7 +16,7 @@ enum class SignerKind(val id: String) {
     /** 播放 V5：29 项固定 query（无 ts）、gzip body、只发 V5 四头，不带 argus/ladon/gorgon。 */
     V5("v5"),
 
-    /** 无签名（官网 SSR）：不带任何签名头，风控只看 UA 与请求频率。 */
+    /** 无签名：不带任何签名头（目前只有设备注册声明 none；注册请求由 DeviceRegister 自建）。 */
     NONE("none");
 
     companion object {
@@ -30,7 +30,7 @@ enum class QueryProfile(val id: String) {
     /** 并入 [VendorConstants.device]（版本取自设备档案，身份由签名器注入）。内容端点用。 */
     DEVICE("device"),
 
-    /** 不并入任何公共常量：端点自带全部参数（官网接口、无签名通道）。 */
+    /** 不并入任何公共常量：端点自带全部参数（设备注册、无签名通道）。 */
     NONE("none");
 
     companion object {
@@ -56,7 +56,7 @@ enum class HttpMethod {
  *
  * 占位符写作 `$name`（path、query、body 通用），由调用方按需传入；缺参数直接抛错，
  * 不静默拼空串。静默空串是这类代码最常见的事故形态：请求发出去了，上游返 200 空体，
- * 最后报"没有剧集"。path 里的占位符（官网搜索）要求调用方传**已 URL 编码**的值——
+ * 最后报"没有剧集"。path 里的占位符要求调用方传**已 URL 编码**的值——
  * [urlEncode] 是统一口径，不要自己另写一套编码。
  */
 data class Endpoint(
@@ -71,7 +71,7 @@ data class Endpoint(
     val bodyTemplate: String?,
     /**
      * POST 的 body 由调用方直接给（表里没有模板）：设备注册是 `ttEncrypt(gzip(JSON))`，
-     * 取流批量端点是「vid 列表 + 场景」拼出来的 JSON——两者都不可能写成静态模板。
+     * 取流是单 vid 字面量 JSON（`MultiVideoRequest`）——两者都不可能写成静态模板。
      * 这类端点 `resolvedBody` 返回 null，body 走 `RequestSigner.signWithBody`。
      */
     val binary: Boolean = false,
@@ -79,7 +79,10 @@ data class Endpoint(
     val fallbackBase: String? = null,
     /** POST body 发送前 gzip；与 `x-ss-stub` 的关系见 PROTOCOL.md「端点表」。 */
     val gzipBody: Boolean = false,
-    /** 端点自带的额外请求头（如 settings 的 `x-neptune`），合并规则见 PROTOCOL.md「端点表」。 */
+    /**
+     * 端点自带的额外请求头（端点表目前没有端点声明；设备注册的 `x-neptune` 在 `DeviceRegister` 内），
+     * 合并规则见 PROTOCOL.md「端点表」。
+     */
     val headers: Map<String, String> = emptyMap(),
 ) {
     /** 最终请求地址：base 的占位符填好（无占位符时等于 base）。query 不在这里拼。 */
@@ -148,7 +151,7 @@ object Endpoints {
 
         val path = o.getString("path")
         require(path.startsWith("/")) { "端点 $id 的 path 必须以 / 开头：$path" }
-        // path 支持 $name 占位符（官网搜索在用）；缺参不在解析时报——等调用方填充时响亮失败，
+        // path 支持 $name 占位符；缺参不在解析时报——等调用方填充时响亮失败，
         // 因为"表里写了占位符但没人填"与"调用方少传了参数"是两种错误，后一种才有修复价值。
 
         val method = HttpMethod.of(o.getString("method"))

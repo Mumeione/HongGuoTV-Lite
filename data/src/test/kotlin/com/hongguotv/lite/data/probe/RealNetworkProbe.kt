@@ -123,8 +123,7 @@ class RealNetworkProbe {
                 }
             }
 
-            // 4b) 连取 6 集：旧实现第 1-2 集之后就被风控拦住，这条才是重构的验收口径。
-            //     批量端点会一次带回"当前 + 后续两集"，后面几集应当命中缓存、不再发签名请求。
+            // 4b) 连取 6 集：每集一条 V5 请求（没有批量凑集/缓存），连取 6 集都应有结果。
             val episodes = detail?.episodes?.take(6).orEmpty()
             var ok = 0
             for (episode in episodes) {

@@ -181,7 +181,7 @@ class PrefsLibrary(
             // 没有这一行的历史就不写：浏览详情不等于看过
             if (index < 0) return
             val row = historyRows[index]
-            // 详情接口没有季号/角标（只有 plan 与官网搜索有）：空值不能把盘上已有的覆盖掉，
+            // 详情接口没有季号/角标（只有 plan 与搜索卡有）：空值不能把盘上已有的覆盖掉，
             // 否则卡片角标会从「第一季 第4集」退成「第4集」
             val merged = series.copy(
                 cover = series.cover.ifBlank { row.series.cover },

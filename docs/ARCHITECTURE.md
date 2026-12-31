@@ -41,7 +41,7 @@ app               壳：Activity、导航、依赖组装
 
 | 端口 | 接口 | 背后藏着 |
 | --- | --- | --- |
-| `ContentPort` | `search / suggest / detail / seasons / stream` | 端点表、签名、HTTP、字段解析、季线排序、锚点补全、介质过滤、清晰度选择 |
+| `ContentPort` | `search / suggest / detail / seasons / stream` | 端点表、签名、HTTP、字段解析、季线排序、锚点补全、清晰度选择 |
 | `ProgressPort` | 进度 / 历史 / 写入 | prefs 键、编解码、写队列、节流 |
 | `FavoritesPort` | 收藏 / 季键 / 季线缓存 / 确认更新 / 当前季 | 系列语义、LRU、检查结果 |
 | `SettingsPort` | 读 / 原子更新 | 七项偏好的读写路径 |
@@ -51,7 +51,7 @@ app               壳：Activity、导航、依赖组装
 | `DiagnosticsPort` | `stage / event` | 五段探针与日志节点 |
 | `DecoderCapabilities` | `supports(codec)` | 平台 `MediaCodecList` 查询；取流选档先按它过滤，避开本机解不了的编码 |
 | `UpdatePort` | `check / download / autoCheck` | CNB+GitHub 双源清单、版本比较、下载状态机（安装 Intent 在 `app` 层） |
-| `DevicePort` | `reRegister()` | 强制重新注册一台设备（忽略 12 小时冷却）；自动换新藏在 `ContentPort` 背后 |
+| `DevicePort` | `reRegister()` | 强制重新注册一台设备；自动换新藏在 `ContentPort` 背后 |
 
 `ContentPort` 只有五个方法，这是刻意的：把「上游长什么样」全部挡在背后，
 调用方只谈业务（搜索、详情、季线、取流）。协议细节见 [PROTOCOL.md](PROTOCOL.md)。
