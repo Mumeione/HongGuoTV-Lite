@@ -46,7 +46,7 @@ internal object Parsers {
     /**
      * 卡片分类。上游给分类有三种形态，必须按顺序试，少试一种就会丢分类：
      * 1. `tags` 数组（可能为空 / 只有 id）；
-     * 2. `category_list` 数组（官网 SSR 用）；
+     * 2. `category_list` 数组（旧网页卡片形态）；
      * 3. `category_schema`——**字符串形式的 JSON 数组**（plan / 相关作品 / App 搜索卡片都用它，
      *    旧实现完全没读，于是季线卡片永远没有分类）。
      */
@@ -82,7 +82,7 @@ internal object Parsers {
      * 其余行（相关搜索、百科等）没有视频，直接跳过。
      *
      * 卡片外层给 `title/series_id/cover`，内层 `video_detail` 才给完整的剧名/封面/简介/集数/分类；
-     * 两层合并读取，缺字段时互相兜底。**分类不在这里判**：三档筛选由服务端 `selected_items` 做，
+     * 两层合并读取，缺字段时互相兜底。**分类不在这里判**：两档片库由服务端 `selected_items` 过滤，
      * 客户端只原样展示。
      */
     fun appSearchPage(body: String): AppSearchPage {
@@ -90,7 +90,7 @@ internal object Parsers {
         Envelopes.failure(root)?.let { throw it }
         val tabs = root.optJSONArray(Fields.Search.SEARCH_TABS)
             ?: throw UpstreamError.Shape(Fields.Search.SEARCH_TABS)
-        val tab = tabs.objects().firstOrNull { it.optInt(Fields.Search.TAB_TYPE) == Fields.Search.TAB_SHORT_PLAY }
+        val tab = tabs.objects().firstOrNull { it.optInt(Fields.Search.TAB_TYPE) == Fields.Search.TAB_COMPREHENSIVE }
             ?: return AppSearchPage(emptyList(), hasMore = false, nextOffset = 0, searchId = "", passback = "")
         val items = mutableListOf<Series>()
         for (row in tab.optJSONArray(Fields.Search.DATA)?.objects() ?: emptyList()) {
@@ -274,7 +274,7 @@ internal object Parsers {
     }
 
     /**
-     * 内层 `video_model`：批量端点给的是**字符串化 JSON**，旧端点给对象；两种都认。
+     * 内层 `video_model`：V5 响应给的是**字符串化 JSON**，旧形状给对象；两种都认。
      * 它同时是"桶内地址来源"与"解析入口"，所以单独成函数，不再各写一遍。
      */
     fun videoModel(entry: JSONObject): JSONObject = when (val raw = entry.opt(Fields.Stream.VIDEO_MODEL)) {
@@ -283,15 +283,15 @@ internal object Parsers {
         else -> throw UpstreamError.Shape(Fields.Stream.VIDEO_MODEL)
     }
 
-    /** 批量响应 `data` 里按 vid 取桶；缺这一条说明服务端没给该集（挂掉/无版权），按结构错处理。 */
+    /** 取流响应 `data` 里按 vid 取桶；缺这一条说明服务端没给该集（挂掉/无版权），按结构错处理。 */
     fun multiEntry(data: JSONObject, vid: String): JSONObject =
         data.optJSONObject(vid) ?: throw UpstreamError.Shape("data.$vid")
 
     /**
      * 取流信息的 `video_list`：**两种形态**。
-     * - 对象：键就是清晰度标签（旧端点二跳回来的是这种）；
+     * - 对象：键就是清晰度标签（旧形状二跳回来的是这种）；
      * - 数组：每档一个对象，清晰度在 `video_meta.definition`、密钥在 `encrypt_info.spade_a`
-     *   （批量端点内层是这种，2026-10-30 抓包）。
+     *   （V5 桶内是这种，2026-10-30 抓包）。
      *
      * 数组形态在这里**拍平成对象形态的字段名**（main_url / codec_type / spade_a），
      * 下游选档与解密因此只有一套代码。

@@ -254,8 +254,8 @@ class DiagnosticsPipelineTest {
         .toString()
 
     /**
-     * 取流的两条通道：批量端点回一个与旧端点同构的桶（桶内是 `video_model`），
-     * 二跳地址交给 [fallback]。四段打点与走哪条通道无关，测试因此只看阶段。
+     * V5 取流响应：桶（`data[vid]`）内是 `video_model`，二跳地址交给 [fallback]。
+     * 四段打点与响应形状无关，测试因此只看阶段。
      */
     private fun streamResponder(fallback: (SignedRequest) -> String): (SignedRequest) -> String = { request ->
         when {
@@ -266,7 +266,6 @@ class DiagnosticsPipelineTest {
                     .put("data", JSONObject().put("123", JSONObject().put("video_model", model)))
                     .toString()
             }
-            request.url.contains("/novel/player/video_model/") -> videoModelBody()
             request.url.startsWith("https://example.com/") -> fallback(request)
             else -> throw IOException("未预期的请求：${request.url}")
         }

@@ -161,9 +161,9 @@ class EndpointsTest {
         assertTrue(error.message.orEmpty().contains("nope"))
     }
 
-    /** 批量取流：主 host = reading，备源 = api5（两族互通），body 自带且 gzip。 */
+    /** V5 取流：主 host = reading，备源 = api5（两族互通），body 自带且 gzip。 */
     @Test
-    fun batchStreamEndpointUsesReadingWithApi5Fallback() {
+    fun streamEndpointUsesReadingWithApi5Fallback() {
         val endpoint = Endpoints["videoMultiPlayer"]
         assertEquals("走播放 V5 签名", SignerKind.V5, endpoint.signer)
         assertEquals("公共参数由 V5 固定顺序自建，不走 VendorConstants", QueryProfile.NONE, endpoint.queryProfile)

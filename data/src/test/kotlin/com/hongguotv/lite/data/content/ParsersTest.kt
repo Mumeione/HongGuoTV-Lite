@@ -256,9 +256,9 @@ class ParsersTest {
         }
     }
 
-    // ---------- 批量端点（multi_video_model）的两种形态 ----------
+    // ---------- 取流响应（multi_video_model）的两种形态 ----------
 
-    /** 批量桶内的 `video_list` 是数组：清晰度在 video_meta、密钥在 encrypt_info，要拍平成对象形态。 */
+    /** 桶内的 `video_list` 是数组：清晰度在 video_meta、密钥在 encrypt_info，要拍平成对象形态。 */
     @Test
     fun arrayVideoListIsFlattenedIntoTheLegacyShape() {
         val item = fun(def: String, codec: String, url: String) = JSONObject()

@@ -57,7 +57,7 @@ class ContentRepository(
      */
     private val decoders: DecoderCapabilities,
     private val diagnostics: DiagnosticsPort = SilentDiagnostics,
-    /** 时间源。取流缓存的过期判断要走它，单测才能把"5 分钟后"拨快。 */
+    /** 时间源。搜索翻页会话的过期判断要走它，单测才能把"5 分钟后"拨快。 */
     private val clock: () -> Long = System::currentTimeMillis,
 ) : ContentPort {
 
@@ -173,12 +173,6 @@ class ContentRepository(
             signers.sign(endpoint, values)
         }
 
-    /** 自带 body 的签名（批量取流）：压缩与 `x-ss-stub` 都在签名器里按实际发出的字节完成。 */
-    private fun sign(endpoint: String, values: Map<String, String>, body: ByteArray?): SignedRequest =
-        diagnostics.stageTimed(DiagnosticsPort.Stage.SIGN, endpoint) {
-            signers.sign(endpoint, values, body)
-        }
-
     // ---------- 搜索 ----------
 
     /** 搜索/联想专用签名：端点可能按片库或翻页会话追加 query（Endpoint.copy），所以收 Endpoint 本身。 */
@@ -288,7 +282,7 @@ class ContentRepository(
 
     private suspend fun loadDetail(seriesId: String): Detail {
         require(SeriesIds.ID.matches(seriesId)) { "剧集 id 无效：$seriesId" }
-        // 全集顺序以服务端下发为准（本地不重排）；官网详情页 2026-10 起全网 404，不再回退。
+        // 全集顺序以服务端下发为准（本地不重排）；旧网页详情页 2026-10 起全网 404，不再回退。
         val signed = sign("detail", mapOf("seriesId" to seriesId))
         val raw = http.text(signed)
         val detail = diagnostics.stageTimed(DiagnosticsPort.Stage.PARSE, "detail") {

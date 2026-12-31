@@ -3,12 +3,10 @@ package com.hongguotv.lite.data.probe
 import com.hongguotv.core.model.ContentFilter
 import com.hongguotv.core.port.DecoderCapabilities
 import com.hongguotv.core.port.DiagnosticsPort
-import com.hongguotv.core.protocol.DeviceIdentity
-import com.hongguotv.core.protocol.DeviceProfile
 import com.hongguotv.lite.data.content.ContentRepository
-import com.hongguotv.lite.data.content.DeviceSnapshot
-import com.hongguotv.lite.data.content.FixedDeviceIdentity
+import com.hongguotv.lite.data.content.DeviceSession
 import com.hongguotv.lite.data.http.OkHttpTransport
+import com.hongguotv.lite.data.library.ValidatingMemoryStore
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -24,13 +22,15 @@ class SearchFieldsProbe {
     fun probe() {
         assumeTrue("设置 HGTV_PROBE=1 才跑真网探针", System.getenv("HGTV_PROBE") == "1")
         runBlocking {
-            // 搜索走官网、免签名：这里的身份只用于构造端口，不会发出去
+            // 搜索走 App 内接口、要设备身份：与生产同一条路，匿名注册一次（内存 store，不落盘）
+            val transport = OkHttpTransport(diagnostics = Quiet)
+            val devices = DeviceSession(ValidatingMemoryStore(), transport, Quiet)
+            devices.ensure()
             val content = ContentRepository(
-                http = OkHttpTransport(diagnostics = Quiet),
-                devices = FixedDeviceIdentity(
-                    DeviceSnapshot(DeviceIdentity("700000000000000001", "800000000000000002"), DeviceProfile.DEFAULT),
-                ),
+                http = transport,
+                devices = devices,
                 decoders = DecoderCapabilities { true },
+                diagnostics = Quiet,
             )
             val keywords = System.getenv("KEYWORDS")?.split('|')
                 ?: listOf("十八岁的二次回响", "魏家逆子成首辅", "万妖图录传")

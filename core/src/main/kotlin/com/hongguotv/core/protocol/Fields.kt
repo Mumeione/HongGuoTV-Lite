@@ -19,13 +19,13 @@ object Fields {
         const val MESSAGE_CAP = "Message"
         const val DATA = "data"
 
-        /** 批量取流的业务状态另有一层：`BaseResp.StatusCode`（码表见 UpstreamCodes）。 */
+        /** 取流的业务状态另有一层：`BaseResp.StatusCode`（码表见 UpstreamCodes）。 */
         const val BASE_RESP = "BaseResp"
         const val STATUS_CODE = "StatusCode"
         const val STATUS_MESSAGE = "StatusMessage"
     }
 
-    /** 卡片：搜索结果、相关作品 cell、联想里都复用这套字段（部分缺失属正常）。 */
+    /** 卡片：搜索结果与相关作品 cell 共用这套字段（部分缺失属正常）。 */
     object Card {
         const val SERIES_ID = "series_id"
         const val SERIES_NAME = "series_name"
@@ -41,7 +41,7 @@ object Fields {
 
         /**
          * 分类的第三种形态：**字符串形式的 JSON 数组**（plan / 相关作品卡片用它）。
-         * 只读前两者会让"分类时有时无"——同一个系列，官网搜索那条有、季线卡片没有。
+         * 只读前两者会让"分类时有时无"——同一个系列，搜索卡有、季线卡片没有。
          */
         const val CATEGORY_SCHEMA = "category_schema"
         const val CREATE_TIME = "create_time"
@@ -116,7 +116,7 @@ object Fields {
         const val SPADE_A = "spade_a"
 
         /**
-         * 批量端点（multi_video_model）的两层：桶级 `expire_time`（epoch 秒）与内层
+         * 取流响应（multi_video_model）的两层：桶级 `expire_time`（epoch 秒）与内层
          * `video_list`（数组，清晰度在 [VIDEO_META]、密钥在 [ENCRYPT_INFO]）。
          */
         const val EXPIRE_TIME = "expire_time"
@@ -138,7 +138,8 @@ object Fields {
     object Search {
         const val SEARCH_TABS = "search_tabs"
         const val TAB_TYPE = "tab_type"
-        const val TAB_SHORT_PLAY = 11
+        /** `tab_type=11`「综合」：匿名只有这一档有数据（别拿它当真人剧档，真人剧靠 `selected_items`）。 */
+        const val TAB_COMPREHENSIVE = 11
         const val DATA = "data"
         const val HAS_MORE = "has_more"
         const val NEXT_OFFSET = "next_offset"

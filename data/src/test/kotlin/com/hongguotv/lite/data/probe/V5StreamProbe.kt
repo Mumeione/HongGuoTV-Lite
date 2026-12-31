@@ -47,9 +47,8 @@ class V5StreamProbe {
                 diagnostics = diagnostics,
             )
 
-            // 1) 官网搜索拿一部已上线剧 → 详情拿第一集 vid。
-            //    搜索走官网 hongguoduanju.com，对非常规出口 IP 会回 444（本地失败不影响签名验证）：
-            //    失败时退回本地抓包样本里的真实 series id 再试详情。
+            // 1) 搜「万妖图录传」拿一部已上线剧 → 详情拿第一集 vid。
+            //    搜索走 App 内接口（要设备身份）；失败时退回本地样本里的真实 series id 再试详情。
             val found = runCatching { content.search("万妖图录传", ContentFilter.ALL) }.getOrNull()
             val searchIds = found?.items?.filter { it.released }?.map { it.id }.orEmpty()
             val fallbackIds = listOf(
@@ -113,9 +112,11 @@ class V5StreamProbe {
                 }
             }
 
-            // 5) 通用端点 V5 签名是否也被接受：详情/季线各打一次
-            println("[DETAIL.V5] ${runCatching { content.detail(candidateId) }.isSuccess}")
-            println("[SEASONS.V5] ${runCatching { content.seasons(candidateId, detailOk.series) }.isSuccess}")
+            // 5) 通用端点 V5 签名是否也被接受：详情/季线各打一次，并打出非空证据
+            val detailAgain = runCatching { content.detail(candidateId) }
+            println("[DETAIL.V5] ok=${detailAgain.isSuccess} episodes=${detailAgain.getOrNull()?.episodes?.size}")
+            val seasons = runCatching { content.seasons(candidateId, detailOk.series) }
+            println("[SEASONS.V5] ok=${seasons.isSuccess} seasons=${seasons.getOrNull()?.seasons?.size}")
             // 再取一集（换设备/重试链路跑一遍）
             detailOk.episodes.getOrNull(1)?.let { second ->
                 val again = runCatching { content.stream(second.vid, maxHeight = 1080) }.getOrNull()

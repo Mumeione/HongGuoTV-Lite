@@ -288,6 +288,13 @@ class DeviceSession(
             put("display_density", snapshot.profile.displayDensity)
             put("channel", snapshot.profile.channel)
             put("cpu_abi", snapshot.profile.cpuAbi)
+            // 签名 query / UA / pad 判定都读档案的这几项（渠道口径与语言），重启后必须原样回来
+            put("package_name", snapshot.profile.packageName)
+            put("app_version", snapshot.profile.appVersion)
+            put("version_code", snapshot.profile.versionCode)
+            put("language", snapshot.profile.language)
+            put("ua_locale", snapshot.profile.uaLocale)
+            put("dragon_device_type", snapshot.profile.dragonDeviceType)
         })
     }.toString()
 
@@ -312,6 +319,12 @@ class DeviceSession(
                 displayDensity = p.optString("display_density", "mdpi"),
                 channel = p.optString("channel", DeviceProfile.DEFAULT.channel),
                 cpuAbi = p.optString("cpu_abi", "arm64-v8a"),
+                packageName = p.optString("package_name", DeviceProfile.DEFAULT.packageName),
+                appVersion = p.optString("app_version", DeviceProfile.DEFAULT.appVersion),
+                versionCode = p.optInt("version_code", DeviceProfile.DEFAULT.versionCode),
+                language = p.optString("language", DeviceProfile.DEFAULT.language),
+                uaLocale = p.optString("ua_locale", DeviceProfile.DEFAULT.uaLocale),
+                dragonDeviceType = p.optString("dragon_device_type", DeviceProfile.DEFAULT.dragonDeviceType),
             )
             val cookies = json.optJSONObject("cookies")?.let { obj ->
                 buildMap { obj.keys().forEach { key -> obj.optString(key).takeIf { it.isNotBlank() }?.let { put(key, it) } } }

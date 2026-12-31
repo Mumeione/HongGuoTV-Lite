@@ -142,7 +142,7 @@ class ContentRepositoryTest {
         .put("video_info", JSONObject().put("data", JSONObject().put("video_list", videoList)))
         .toString()
 
-    /** gzip 请求体 → JSON：握手与视频包 body 都是签名器压缩后发出的。 */
+    /** gzip 请求体 → JSON：视频包 body 是签名器压缩后发出的。 */
     private fun bodyJson(request: SignedRequest): JSONObject {
         val plain = java.util.zip.GZIPInputStream(request.body!!.inputStream()).readBytes()
         return JSONObject(String(plain, Charsets.UTF_8))
@@ -233,7 +233,6 @@ class ContentRepositoryTest {
         request.url.contains("/reading/bookapi/plan/") -> plan
         request.url.contains("/novel/player/video_detail/") -> detail
         request.url.contains("/multi_video_model/") -> multiFrom(model, requestVids(request))
-        request.url.contains("/novel/player/video_model/") -> model
         request.url.startsWith("https://example.com/") -> streamInfo(JSONObject()
             .put("v0", JSONObject().put("vheight", 1080).put("codec_type", "h264").put("main_url", "https://example.com/a.mp4")))
         else -> throw IOException("未预期的请求：${request.url}")
@@ -306,6 +305,83 @@ class ContentRepositoryTest {
         assertTrue("下一页要带上一页的 offset：$url", url.contains("offset=6"))
         assertTrue("下一页要带 search_id：$url", url.contains("search_id=SID-1"))
         assertTrue("下一页要带 passback：$url", url.contains("passback=6"))
+    }
+
+    @Test
+    fun searchNextOffsetThatDoesNotAdvanceIsNotStoredAsASession() = runTest {
+        var calls = 0
+        val repo = repository { request ->
+            calls++
+            route(request, search = appSearchBody(
+                rows = listOf(appRow(appVideo("1", "某剧第一季", 80))),
+                hasMore = true, nextOffset = 0, searchId = "SID-1", passback = "0",
+            ))
+        }
+        val first = repo.search("某剧", ContentFilter.ALL)
+        assertFalse("next_offset 不前进就不算还有下一页", first.hasMore)
+        assertFailsWith<UpstreamError.SearchSessionExpired> { repo.search("某剧", ContentFilter.ALL, page = 2) }
+        assertEquals("第 2 页不该再发请求", 1, calls)
+    }
+
+    @Test
+    fun searchKeepsAtMostEightSessions() = runTest {
+        var calls = 0
+        val repo = repository { request ->
+            calls++
+            route(request, search = appSearchBody(
+                rows = listOf(appRow(appVideo("1", "某剧第一季", 80))),
+                hasMore = true, nextOffset = 6, searchId = "SID-$calls", passback = "6",
+            ))
+        }
+        (1..9).forEach { index -> repo.search("某剧$index", ContentFilter.ALL) }
+        assertFailsWith<UpstreamError.SearchSessionExpired> { repo.search("某剧1", ContentFilter.ALL, page = 2) }
+        val second = repo.search("某剧9", ContentFilter.ALL, page = 2)
+        assertEquals("最新的会话仍然可用", listOf("1"), second.items.map { it.id })
+    }
+
+    @Test
+    fun searchSessionIsClearedWhenTheIdentityChanges() = runTest {
+        var current = DeviceSnapshot(identity, DeviceProfile.DEFAULT)
+        var renewals = 0
+        val devices = object : DeviceIdentitySource {
+            override fun snapshot(): DeviceSnapshot = current
+            override suspend fun ensure(): DeviceSnapshot = current
+            override suspend fun renew(reason: String): DeviceSnapshot {
+                renewals++
+                current = DeviceSnapshot(
+                    DeviceIdentity("7111111111111111111", "8111111111111111111"),
+                    DeviceProfile.of(1),
+                    registeredAt = current.registeredAt,
+                    renewedAt = 1L,
+                )
+                return current
+            }
+        }
+        var searchCalls = 0
+        var detailCalls = 0
+        val transport = FakeTransport { request ->
+            when {
+                request.url.contains("/reading/bookapi/search/tab/v") -> {
+                    searchCalls++
+                    route(request, search = appSearchBody(
+                        rows = listOf(appRow(appVideo("1", "某剧第一季", 80))),
+                        hasMore = true, nextOffset = 6, searchId = "SID-1", passback = "6",
+                    ))
+                }
+                request.url.contains("/novel/player/video_detail/") -> {
+                    detailCalls++
+                    if (detailCalls == 1) """{"code":263175,"data":{}}"""
+                    else route(request, search = "", detail = videoDetailResponse())
+                }
+                else -> throw IOException("未预期的请求：${request.url}")
+            }
+        }
+        val repo = ContentRepository(transport, devices, DecoderCapabilities { true })
+        repo.search("某剧", ContentFilter.ALL)
+        repo.detail("7")
+        assertEquals("详情被要求换设备后 renew 一次", 1, renewals)
+        assertFailsWith<UpstreamError.SearchSessionExpired> { repo.search("某剧", ContentFilter.ALL, page = 2) }
+        assertEquals("换身份后第 2 页不该再发请求", 1, searchCalls)
     }
 
     @Test
@@ -993,8 +1069,7 @@ class ContentRepositoryTest {
     /**
      * 平台明确要求换设备（263175）→ 换一台重试一次。
      *
-     * 这是"一台设备只注册一次，平台让换才换"的落地点：换新有 12 小时冷却，
-     * 所以只重试一次，冷却在 DeviceSession 里。
+     * 这是"一台设备只注册一次，平台让换才换"的落地点：平台要求换设备时 renew 一次并重试一次（无冷却）。
      */
     @Test
     fun deviceRejectedCodeRenewsTheDeviceAndRetriesOnce() = runTest {
@@ -1032,7 +1107,7 @@ class ContentRepositoryTest {
         )
     }
 
-    /** 空体不再换设备：它是流量画像问题，一集一换只会把设备数刷起来。 */
+    /** 内容端点的空体不换设备（空体换设备只发生在取流层，由 StreamResolver 按上限处理）。 */
     @Test
     fun emptyBodyDoesNotRenewTheDevice() = runTest {
         var renewals = 0

@@ -262,6 +262,48 @@ class DeviceSessionTest {
         assertEquals(DeviceProfile.DEFAULT.osApi, raw.getJSONObject("profile").getInt("os_api"))
     }
 
+    /** 渠道口径与语言/pad 判定都读档案：落盘与重启必须往返，不能悄悄回到默认值。 */
+    @Test
+    fun `channel and language fields of the profile survive a restart`() = runTest {
+        val store = ValidatingMemoryStore()
+        store.commit(mapOf(
+            DeviceSession.KEY_REGISTRATION to JSONObject()
+                .put("schema", 3)
+                .put("device_id", "7123456789012345678")
+                .put("install_id", "8123456789012345678")
+                .put("cdid", "cdid-1")
+                .put("klink_egdi", "k")
+                .put("profile", JSONObject()
+                    .put("model", "Z500M").put("brand", "asus").put("manufacturer", "asus")
+                    .put("os_version", "7.0").put("os_api", 24).put("build_id", "NRD90M")
+                    .put("resolution", "2048x1536").put("dpi", 264).put("rom", "NRD90M")
+                    .put("rom_version", "Z500M_NRD90M release-keys").put("display_density", "xhdpi")
+                    .put("channel", "googleplay").put("cpu_abi", "arm64-v8a")
+                    .put("package_name", "com.example.pkg").put("app_version", "9.9.9")
+                    .put("version_code", 99999).put("language", "en")
+                    .put("ua_locale", "en_US").put("dragon_device_type", "phone"))
+                .toString(),
+        ))
+        val parsed = session(store, RegisterTransport()).snapshot()!!.profile
+        assertEquals("com.example.pkg", parsed.packageName)
+        assertEquals("9.9.9", parsed.appVersion)
+        assertEquals(99999, parsed.versionCode)
+        assertEquals("en", parsed.language)
+        assertEquals("en_US", parsed.uaLocale)
+        assertEquals("phone", parsed.dragonDeviceType)
+
+        // 反过来：新注册写回盘上的 JSON 也要带这六项（下次启动不再回落默认值）
+        val fresh = ValidatingMemoryStore()
+        session(fresh, RegisterTransport()).ensure()
+        val saved = JSONObject(fresh.all()[DeviceSession.KEY_REGISTRATION] as String).getJSONObject("profile")
+        assertEquals(DeviceProfile.DEFAULT.packageName, saved.getString("package_name"))
+        assertEquals(DeviceProfile.DEFAULT.appVersion, saved.getString("app_version"))
+        assertEquals(DeviceProfile.DEFAULT.versionCode, saved.getInt("version_code"))
+        assertEquals(DeviceProfile.DEFAULT.language, saved.getString("language"))
+        assertEquals(DeviceProfile.DEFAULT.uaLocale, saved.getString("ua_locale"))
+        assertEquals(DeviceProfile.DEFAULT.dragonDeviceType, saved.getString("dragon_device_type"))
+    }
+
     /** 注册用的 cdid 要落盘并复用到 query：注册 body 与请求各用一个随机值就是自相矛盾。 */
     @Test
     fun `the registration cdid is persisted for later queries`() = runTest {
