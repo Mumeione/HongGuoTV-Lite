@@ -15,7 +15,6 @@ import com.hongguotv.core.port.DecoderCapabilities
 import com.hongguotv.core.port.DiagnosticsPort
 import com.hongguotv.core.port.SilentDiagnostics
 import com.hongguotv.core.port.UpstreamError
-import com.hongguotv.core.port.needsNewDevice
 import com.hongguotv.core.protocol.Endpoint
 import com.hongguotv.core.protocol.Endpoints
 import com.hongguotv.core.protocol.Fields
@@ -66,7 +65,7 @@ class ContentRepository(
      * 所以不能像以前那样在构造时就固化一份。
      *
      * 初始只有无签名通道（表里只剩 deviceRegister 声明的 none，不经过内容请求）；
-     * 搜索/联想/详情/季线全部走 [withDevice]，`apply` 之后才有 FULL 签名器——不会拿内置黑名单身份签名。
+     * 搜索/联想/详情/季线全部走 [DeviceGate.content]，`apply` 之后才有 FULL 签名器——不会拿内置黑名单身份签名。
      */
     @Volatile
     private var signers: SignerRegistry = SignerRegistry(listOf(PlainSigner()))
@@ -89,6 +88,9 @@ class ContentRepository(
     private val searchLock = Any()
     private val searchCursors = LinkedHashMap<SearchKey, SearchCursor>()
 
+    /** 换设备门卫：内容请求与取流共用同一套「何时换、换几台」规则，身份变了回这里刷新签名器。 */
+    private val gate = DeviceGate(devices, diagnostics, onIdentity = ::apply)
+
     /**
      * 取流。签名走 [signers] 的当前值（身份可能被换新），因此传的是函数而不是快照；
      * 第二跳的 UA 与注册档案同源。
@@ -104,7 +106,7 @@ class ContentRepository(
         userAgent = { applied?.profile?.userAgent },
         diagnostics = diagnostics,
         clock = clock,
-        renewDevice = ::renewDevice,
+        gate = gate,
     )
 
     init {
@@ -135,33 +137,6 @@ class ContentRepository(
                 PlainSigner(snapshot.profile),
             ),
         )
-    }
-
-    /** 取流空体时换设备：注册下一套档案并把新身份灌进签名器；失败返回 false（旧身份仍可用）。 */
-    private suspend fun renewDevice(reason: String): Boolean {
-        val renewed = devices.renew(reason) ?: return false
-        apply(renewed)
-        return true
-    }
-
-    /**
-     * 带设备注册的请求：先确保有身份，再执行。
-     *
-     * **只有平台明确要求换设备（263175 / 263176）才 renew 并重试一次**。空体不在这里换：
-     * 取流空体由 [StreamResolver] 按"同设备重签 1 次 → 换设备 ≤2 次"处理；限流等几秒就好
-     * （退避在 [StreamResolver] 里）。
-     */
-    private suspend fun <T> withDevice(action: suspend () -> T): T {
-        apply(devices.ensure())
-        return try {
-            action()
-        } catch (error: UpstreamError) {
-            if (!error.needsNewDevice) throw error
-            val code = (error as UpstreamError.RiskControl).code
-            val renewed = devices.renew("risk-$code") ?: throw error
-            apply(renewed)
-            action()
-        }
     }
 
     /**
@@ -198,7 +173,7 @@ class ContentRepository(
     override suspend fun search(keyword: String, filter: ContentFilter, page: Int): SearchResult {
         require(keyword.isNotBlank() && keyword.length <= 80) { "搜索词无效" }
         require(page >= 1) { "页码从 1 起：$page" }
-        return withDevice {
+        return gate.content {
             val key = SearchKey(keyword, filter)
             if (page == 1) synchronized(searchLock) { searchCursors.remove(key) }
             val cursor = if (page == 1) null else synchronized(searchLock) {
@@ -259,9 +234,9 @@ class ContentRepository(
     override suspend fun suggest(keyword: String): List<Suggestion> {
         require(keyword.isNotBlank() && keyword.length <= 80) { "联想词无效" }
         // 联想是输入辅助：网络与解析失败静默降级为空列表，不打断输入。
-        // App 联想端点要设备身份（走 withDevice）；输入框自带 400ms 防抖，这里不再节流。
+        // App 联想端点要设备身份（走内容请求门卫）；输入框自带 400ms 防抖，这里不再节流。
         val suggestions = runCatchingIo {
-            withDevice {
+            gate.content {
                 val signed = signWith(Endpoints["appSuggest"], mapOf("keyword" to keyword)).withSearchHeaders()
                 val raw = http.text(signed)
                 diagnostics.stageTimed(DiagnosticsPort.Stage.PARSE, "appSuggest") {
@@ -278,7 +253,7 @@ class ContentRepository(
 
     // ---------- 详情 ----------
 
-    override suspend fun detail(seriesId: String): Detail = withDevice { loadDetail(seriesId) }
+    override suspend fun detail(seriesId: String): Detail = gate.content { loadDetail(seriesId) }
 
     private suspend fun loadDetail(seriesId: String): Detail {
         require(SeriesIds.ID.matches(seriesId)) { "剧集 id 无效：$seriesId" }
@@ -324,7 +299,7 @@ class ContentRepository(
 
     override suspend fun seasons(seriesId: String, anchor: Series?): SeasonLine =
         // 端口只传 Series（无介质信息）：季线的介质不被任何消费方使用，传播链到 port 为止。
-        withDevice { planCells(seriesId, anchor) }
+        gate.content { planCells(seriesId, anchor) }
 
     /**
      * plan 接口返回「相关作品」cell（show_type=547）：本系列全部季（第 2 季起）自带季标签与集数；
@@ -443,10 +418,8 @@ class ContentRepository(
 
     // ---------- 取流 ----------
 
-    /** 取流的状态与编排都在 [StreamResolver]；这里只负责"先确保有身份，再交给它"。 */
-    override suspend fun stream(vid: String, maxHeight: Int): StreamInfo = withDevice {
-        streams.stream(vid, maxHeight)
-    }
+    /** 取流的状态与编排都在 [StreamResolver]；身份与换设备（含空体重试）在 [DeviceGate.stream]。 */
+    override suspend fun stream(vid: String, maxHeight: Int): StreamInfo = streams.stream(vid, maxHeight)
 
 
     private companion object {

@@ -282,7 +282,7 @@ val UpstreamError.isRiskControl: Boolean
  * 平台是否明确要求换设备（码表见 [UpstreamCodes.RENEW_CODES]）。
  *
  * 内容端点（搜索/详情/季线）这一层空体、限流码都不换：空体是流量画像问题，一集一换只会
- * 把设备数刷起来；限流等几秒就好。取流层的空体换设备由取流器自己按上限处理。
+ * 把设备数刷起来；限流等几秒就好。取流层的空体换设备由 `DeviceGate` 按取流策略处理。
  */
 val UpstreamError.needsNewDevice: Boolean
     get() = this is UpstreamError.RiskControl && code in UpstreamCodes.RENEW_CODES

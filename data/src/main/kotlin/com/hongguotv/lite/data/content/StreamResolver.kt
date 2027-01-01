@@ -25,12 +25,12 @@ import org.json.JSONObject
 /**
  * 取流（V5 单 vid，`multi_video_model/player/v1`）：一次 `stream()` 只发当前一集。
  *
- * 单独成类是为了把取流的失败链（空体重签 → 换设备 ≤2 台、限流退避、网络换备源）与
+ * 单独成类是为了把取流的失败链（限流退避、网络换备源、解析）与
  * [ContentRepository] 的其余部分（搜索、详情、季线）分开。
  *
- * 空体（200 + 空 body）是同设备重签一次仍空就换一台设备重试（最多 2 台）；
- * 限流按退避重发同一份已签名请求；结构/HTTP/业务码不重试、不换设备。网络抖动只影响这一次，
- * 换备源重签一次（退避预算共用）。
+ * 一次性尝试 = 发一次 V5 取流请求。空体（200 + 空 body）同设备连试 2 次仍空才换设备（最多 2 台）
+ * 的规则在 [DeviceGate.stream]；限流按退避重发同一份已签名请求（总窗 10 秒）；结构 / HTTP（非 429）/
+ * 业务码不重试、不换设备。网络抖动只影响这一次，换备源重签一次（退避预算共用）。
  */
 internal class StreamResolver(
     private val http: HttpTransport,
@@ -41,41 +41,19 @@ internal class StreamResolver(
     private val userAgent: () -> String? = { null },
     private val diagnostics: DiagnosticsPort = SilentDiagnostics,
     private val clock: () -> Long = System::currentTimeMillis,
-    /**
-     * 空体换设备：丢弃当前身份并注册下一套档案（成功后 ContentRepository 会刷新签名器）。
-     * 返回 false = 没换成（注册被退避挡住/失败），调用方按空体失败上抛。
-     */
-    private val renewDevice: suspend (String) -> Boolean = { false },
+    /** 换设备门卫：空体连试 2 次 → 换设备 ≤2 台、平台码换新的规则都在那里。 */
+    private val gate: DeviceGate,
 ) {
 
     /**
-     * 取流主路（V5，单 vid）：同上设备连续两次 200 空体才换设备，换最多 2 台；
-     * 其它错误按原分类上抛（限流由 [sendWithRetry] 退避、网络失败换备源一次）。
+     * 取流主路（V5，单 vid）：一次只发当前一集（片尾预取由 [EpisodePrefetcher] 独立调用）。
      *
-     * 这里不再有批量凑集/结果缓存/旧端点回退：V5 一次只发当前一集，每集一条请求；
-     * 片尾预取由 [EpisodePrefetcher] 独立调用本方法完成。
+     * 空体同设备重试 / 换设备与平台码换新的次数上限都交给 [DeviceGate.stream]；
+     * 这里只准备「一次尝试」：[fetch] 自带限流退避与网络换备源。
      */
     suspend fun stream(vid: String, maxHeight: Int): StreamInfo {
         require(SeriesIds.ID.matches(vid)) { "剧集 id 无效：$vid" }
-        var resets = 0
-        while (true) {
-            var lastEmpty: UpstreamError.EmptyBody? = null
-            for (attempt in 0 until SAME_DEVICE_ATTEMPTS) {
-                if (attempt > 0) delay(RETRY_DELAY_MS)
-                try {
-                    return fetch(vid, maxHeight)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (empty: UpstreamError.EmptyBody) {
-                    lastEmpty = empty
-                    diagnostics.event("stream.empty", mapOf("attempt" to attempt + 1, "resets" to resets))
-                }
-            }
-            if (resets >= MAX_DEVICE_RESETS) throw lastEmpty!!
-            resets++
-            if (!renewDevice("playback-empty")) throw lastEmpty!!
-            diagnostics.event("stream.device_reset", mapOf("reset" to resets))
-        }
+        return gate.stream { fetch(vid, maxHeight) }
     }
 
     /** 发一次 V5 取流（主 host 连不通时换备源重签一次；HTTP 错不换）。 */
@@ -290,15 +268,4 @@ internal class StreamResolver(
     }
 
     private val QualityRow.codec: VideoCodec? get() = Parsers.videoCodec(codecType)
-
-    private companion object {
-        /** 同一设备连续两次 200 空体才换设备（openhongguo ResolvePlayback：2 次尝试、间隔 300ms）。 */
-        const val SAME_DEVICE_ATTEMPTS = 2
-
-        /** 同设备两次尝试之间的间隔（openhongguo media.go：sleep 300ms）。 */
-        const val RETRY_DELAY_MS = 300L
-
-        /** 一次取流最多换 2 台设备（openhongguo Options.DeviceResets 默认 2）。 */
-        const val MAX_DEVICE_RESETS = 2
-    }
 }
