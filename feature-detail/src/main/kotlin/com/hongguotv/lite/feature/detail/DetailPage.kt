@@ -209,6 +209,32 @@ internal abstract class DetailPage(
     }
 
     /**
+     * 提交一份 [DetailFocusPlan]：按计划给出的 [DetailFocusPlan.keys] 向页面要 View，
+     * 只绑计划里出现的 key，再走 [submitPlan]。
+     *
+     * 绑定清单只有计划一份——这样「段里声明了 key、views 里却漏了它」的坑（历史上排序键
+     * 按不到、长条选不中）在结构上不会发生；[viewOf] 返回 null 的 key 直接跳过。
+     */
+    protected fun submitFocus(
+        plan: DetailFocusPlan,
+        preferred: FocusKey?,
+        viewOf: (FocusKey) -> View?,
+    ) {
+        val views = LinkedHashMap<FocusKey, View>()
+        plan.keys.forEach { key -> viewOf(key)?.let { views[key] = it } }
+        submitPlan(
+            sections = plan.sections,
+            views = views,
+            preferred = preferred,
+            ladder = plan.ladder,
+            leftFlank = plan.leftFlank,
+            rightFlank = plan.rightFlank,
+            sideEntry = plan.sideEntry,
+            visualExits = plan.visualExits,
+        )
+    }
+
+    /**
      * 落焦带三级兜底：首次失败（视图还没挂窗口）→ `post` 再要一次；
      * 还失败 → 等一次布局完成再要；仍失败 → 直接把光标点名到侧栏当前项（收藏）。
      * 侧栏项总是存在且已挂窗口，这一级兜底保证页面永远不会"焦点在页外、遥控器全灭"。

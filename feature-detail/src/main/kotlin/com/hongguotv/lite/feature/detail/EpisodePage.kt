@@ -19,9 +19,7 @@ import com.hongguotv.core.usecase.SeasonChain
 import com.hongguotv.core.usecase.SeasonLineBackfill
 import com.hongguotv.core.usecase.SingleCheckOutcome
 import com.hongguotv.core.usecase.SingleFavoriteCheck
-import com.hongguotv.lite.uikit.focus.FocusExits
 import com.hongguotv.lite.uikit.focus.FocusKey
-import com.hongguotv.lite.uikit.focus.FocusSections
 import com.hongguotv.lite.uikit.page.PageHeader
 import com.hongguotv.lite.uikit.page.SideStrips
 import com.hongguotv.lite.uikit.text.TvText
@@ -521,57 +519,32 @@ internal class EpisodePage(
     // ---------- 焦点 ----------
 
     private fun applyFocus(preferred: FocusKey? = null) {
-        val loaded = detail != null
         val wanted = preferred ?: preferredOnRender
         preferredOnRender = null
-        val views = LinkedHashMap<FocusKey, View>()
-        // 页头只剩一颗「检查更新」（已收藏的单季剧才有）：返回键由遥控器的返回键承担
-        val checkVisible = checkButton.visibility == View.VISIBLE
-        if (checkVisible) views[KEY_CHECK] = checkButton
-        if (retryButton.visibility == View.VISIBLE) views[KEY_RETRY] = retryButton
-        val actionKeys = mutableListOf<FocusKey>()
-        if (loaded) {
-            views[KEY_PLAY] = playButton
-            views[KEY_PICK] = pickButton
-            views[KEY_FAVORITE] = favoriteButton
-            actionKeys += KEY_PLAY
-            actionKeys += KEY_PICK
-            actionKeys += KEY_FAVORITE
-        }
-        // 分集格被左右长条包夹：行首按左、行尾按右都落到条上（2026-10-24 口径）。
-        // 长条不可用的那侧整段省略，内容行缘夹住自己（SideStrips 统一判）。
-        val episodeKeys = episodeCells.keys.map { FocusKey(it) }
-        episodeCells.forEach { (key, cell) -> views[FocusKey(key)] = cell }
-        // 两侧长条必须在 views 里，否则焦点图声明了侧翼也没有落点（按不进去）
-        strips.bindInto(views)
-        val leftFlank = strips.leftSection()
-        val rightFlank = strips.rightSection()
-        // 单页剧没有长条：分集格行缘由页面夹住，别按几何落到侧栏或动作列
-        val gridExits = gridEdgeExits(episodeKeys, pagination.columns, leftFlank, rightFlank)
-        // 检查键：按下回主操作，自己上/左/右夹住；主操作按上/左回它（见 detailCheckExits）
-        val exits = (if (checkVisible) detailCheckExits(KEY_CHECK, KEY_PLAY) else FocusExits.NONE) +
-            (if (loaded) detailActionExits(KEY_PLAY, KEY_PICK, KEY_FAVORITE, if (checkVisible) KEY_CHECK else null) else FocusExits.NONE) +
-            gridExits
-
-        submitPlan(
-            sections = listOf(
-                // 页头：（已收藏的单季剧）检查更新
-                if (checkVisible) FocusSections.section(listOf(KEY_CHECK), 1) else null,
-                if (retryButton.visibility == View.VISIBLE) FocusSections.section(listOf(KEY_RETRY), 1) else null,
-                // 动作列是竖排的：上下在键间移动（mockup 画面3 的右列）
-                FocusSections.section(actionKeys, 1),
-                FocusSections.section(episodeKeys, pagination.columns, flanked = true),
-            ),
-            views = views,
-            preferred = wanted,
-            // 没有显式目标也没有记忆时落主操作：进这页是要看剧，不是要看页头
-            ladder = if (loaded) listOf(KEY_PLAY) else emptyList(),
-            leftFlank = leftFlank,
-            rightFlank = rightFlank,
-            // 侧栏按右直接进主操作：第一段是页头的检查键，低频动作不该接这一下
-            sideEntry = if (loaded) KEY_PLAY else null,
-            visualExits = exits,
+        // 哪些键在屏上由本页判（检查键只在已收藏的单季剧出现），怎么排交给共用的焦点计划。
+        val state = DetailFocusState(
+            loaded = detail != null,
+            checkVisible = checkButton.visibility == View.VISIBLE,
+            retryVisible = retryButton.visibility == View.VISIBLE,
+            gridKeys = episodeCells.keys.map(::FocusKey),
+            gridColumns = pagination.columns,
+            // 长条可不可用由 SideStrips 统一判：不可用或隐藏的一侧为 null，网格行缘自己夹住
+            leftFlank = strips.leftSection(),
+            rightFlank = strips.rightSection(),
         )
+        val plan = DetailFocusPlanBuilder.build(EPISODE_FOCUS_KEYS, state)
+        submitFocus(plan, preferred = wanted) { key ->
+            when (key) {
+                KEY_CHECK -> checkButton
+                KEY_RETRY -> retryButton
+                KEY_PLAY -> playButton
+                KEY_PICK -> pickButton
+                KEY_FAVORITE -> favoriteButton
+                KEY_PREV -> strips.prev
+                KEY_NEXT -> strips.next
+                else -> episodeCells[key.value]
+            }
+        }
     }
 
     private companion object {
@@ -582,6 +555,15 @@ internal class EpisodePage(
         val KEY_FAVORITE = FocusKey("detail:favorite")
         val KEY_PREV = FocusKey("detail:prev")
         val KEY_NEXT = FocusKey("detail:next")
+
+        /** 本页各焦点角色的 key（剧集详情页没有排序键与附加键）。 */
+        val EPISODE_FOCUS_KEYS = DetailFocusKeys(
+            check = KEY_CHECK,
+            retry = KEY_RETRY,
+            play = KEY_PLAY,
+            pick = KEY_PICK,
+            favorite = KEY_FAVORITE,
+        )
 
         fun episodeKey(vid: String): String = "ep:$vid"
     }

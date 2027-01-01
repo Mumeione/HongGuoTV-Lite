@@ -85,6 +85,12 @@ app               壳：Activity、导航、依赖组装
   页面自己那份 `FocusSession` 记忆只在本页存活期间有效。
 - **「进页落在哪」是页面声明的阶梯，不是焦点图的第一个 key。** 回退链固定为
   「本次显式目标 → 本页记忆 → 页面阶梯 → 焦点图首项」，顶栏只能是最后兜底。
+- **详情两页的焦点装配在 `DetailFocusPlan`（纯数据模块）**：页面只判「哪些键在屏上」并填
+  `DetailFocusState`（检查键 / 重试键 / 附加键 / 排序键 / 网格 key / 长条侧翼），
+  `DetailFocusPlanBuilder.build` 统一产出 sections、方向键出口、落焦阶梯与侧栏入口；
+  `DetailPage.submitFocus` 按计划给出的 `keys` 反向向页面取 View——绑定清单只有计划一份，
+  「段里声明了 key、views 里漏了它」在结构上不会发生。焦点 key 前缀两页仍各自保留（`detail:*` / `series:*`）。
+  规则与断言见 `feature-detail/src/test/.../DetailFocusPlanTest.kt`。
 - 焦点机制、选中语义与落点规则见 [UI/UI-RULES.md](UI/UI-RULES.md)。
 
 ## 失败分类

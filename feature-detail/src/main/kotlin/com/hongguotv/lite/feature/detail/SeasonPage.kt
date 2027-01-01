@@ -14,9 +14,7 @@ import com.hongguotv.core.usecase.loadCatching
 import com.hongguotv.core.usecase.SeasonProgress
 import com.hongguotv.core.usecase.SingleCheckOutcome
 import com.hongguotv.core.usecase.SingleFavoriteCheck
-import com.hongguotv.lite.uikit.focus.FocusExits
 import com.hongguotv.lite.uikit.focus.FocusKey
-import com.hongguotv.lite.uikit.focus.FocusSections
 import com.hongguotv.lite.uikit.layout.GridGeometry
 import com.hongguotv.lite.uikit.page.PageHeader
 import com.hongguotv.lite.uikit.page.SideStrips
@@ -637,84 +635,36 @@ internal class SeasonPage(
         val series = anchor
         val wanted = preferred ?: preferredOnRender
         preferredOnRender = null
-        val views = LinkedHashMap<FocusKey, View>()
-        // 页头只剩「检查更新」一颗（多季剧才有）：返回键由遥控器的返回键承担
-        val checkVisible = checkButton.visibility == View.VISIBLE
-        if (checkVisible) views[KEY_CHECK] = checkButton
-        val actionKeys = mutableListOf<FocusKey>()
-        if (series != null) {
-            views[KEY_PLAY] = playButton
-            views[KEY_PICK] = pickButton
-            views[KEY_FAVORITE] = favoriteButton
-            actionKeys += KEY_PLAY
-            actionKeys += KEY_PICK
-            actionKeys += KEY_FAVORITE
-        }
-        if (retryButton.visibility == View.VISIBLE) views[KEY_RETRY] = retryButton
-        if (detailOnlyButton.visibility == View.VISIBLE) views[KEY_DETAIL] = detailOnlyButton
-        // 排序键：声明了焦点段还不够，视觉绑定只认 views 里的项——漏了它就是"按不到、选不中"
-        // （维护者实测：正序/倒序切换按钮无法点击无法选中）
-        if (seasonHeader.visibility == View.VISIBLE) views[KEY_SORT] = sortButton
-        seasonCards.forEach { (id, card) -> views[FocusKey(seasonKey(id))] = card }
-
-        // 长条可用时才进焦点图；不可用那侧整段省略，内容行缘夹住自己（SideStrips 统一判）。
-        // 同时把长条放进 views：只声明段、不给 View，光标永远落不到它身上（无法选中）
-        if (seasonHost.visibility == View.VISIBLE) strips.bindInto(views)
-        val leftFlank = if (seasonHost.visibility == View.VISIBLE) strips.leftSection() else null
-        val rightFlank = if (seasonHost.visibility == View.VISIBLE) strips.rightSection() else null
-
-        val cardKeys = seasonCards.keys.map { FocusKey(seasonKey(it)) }
-        val firstCard = cardKeys.firstOrNull()
-        // 季卡按上固定回「排序」，「排序」按下固定回第一张季卡：不再按矩形距离
-        // 在排序键与右侧动作列之间二选一（用户按上/下的意图都是"上一行"）。
-        // 目标不在屏上时退回几何，不改 FocusExits 的约定。
-        //
-        // 「排序」左右都没有同一行的项（两侧夹住自己），按上回页头的检查键——
-        // 它上方隔着弹性留白与 hero，几何落点会跳到右侧动作列。
-        // 季卡行缘在没有长条时同样夹住自己，不撞侧栏、不撞动作列。
-        val sortExit = if (seasonHeader.visibility == View.VISIBLE) {
-            sortExits(KEY_SORT, check = if (checkVisible) KEY_CHECK else null)
-        } else {
-            FocusExits.NONE
-        }
-        val cardExits = if (firstCard == null) {
-            FocusExits.NONE
-        } else {
-            FocusExits.up(KEY_SORT, cardKeys) + FocusExits.down(firstCard, listOf(KEY_SORT))
-        }
-        // 检查键：按下回主操作，自己上/左/右夹住；主操作按上/左回它（见 detailCheckExits）
-        val exits = (if (checkVisible) detailCheckExits(KEY_CHECK, KEY_PLAY) else FocusExits.NONE) +
-            (if (series != null) {
-                detailActionExits(KEY_PLAY, KEY_PICK, KEY_FAVORITE, if (checkVisible) KEY_CHECK else null)
-            } else {
-                FocusExits.NONE
-            }) +
-            sortExit + cardExits +
-            gridEdgeExits(cardKeys, SEASON_COLUMNS, leftFlank, rightFlank)
-
-        submitPlan(
-            sections = listOf(
-                // 页头：（多季剧的）检查更新
-                if (checkVisible) FocusSections.section(listOf(KEY_CHECK), 1) else null,
-                if (retryButton.visibility == View.VISIBLE) FocusSections.section(listOf(KEY_RETRY), 1) else null,
-                if (detailOnlyButton.visibility == View.VISIBLE) FocusSections.section(listOf(KEY_DETAIL), 1) else null,
-                // 动作列是竖排的：上下在键间移动（mockup 画面5 的右列）
-                FocusSections.section(actionKeys, 1),
-                // 排序在季数旁边（页面上方），与长条互不相干
-                if (seasonHeader.visibility == View.VISIBLE) FocusSections.section(listOf(KEY_SORT), 1) else null,
-                // 季卡被左右长条包夹：行首按左、行尾按右都落到条上（2026-10-24 口径）
-                FocusSections.section(cardKeys, SEASON_COLUMNS, flanked = true),
-            ),
-            views = views,
-            preferred = wanted,
-            // 没有显式目标也没有记忆时落主操作：进这页是要接着看，不是要看页头
-            ladder = if (series != null) listOf(KEY_PLAY) else emptyList(),
-            leftFlank = leftFlank,
-            rightFlank = rightFlank,
-            // 侧栏按右直接进主操作：第一段是页头的检查键，低频动作不该接这一下
-            sideEntry = if (series != null) KEY_PLAY else null,
-            visualExits = exits,
+        // 哪些键在屏上由本页判（检查键要等季线到手、排序键跟季数行一起显隐、长条跟季卡区一起显隐），
+        // 怎么排交给共用的焦点计划。
+        val hostVisible = seasonHost.visibility == View.VISIBLE
+        val state = DetailFocusState(
+            loaded = series != null,
+            checkVisible = checkButton.visibility == View.VISIBLE,
+            retryVisible = retryButton.visibility == View.VISIBLE,
+            extraVisible = detailOnlyButton.visibility == View.VISIBLE,
+            sortVisible = seasonHeader.visibility == View.VISIBLE,
+            gridKeys = seasonCards.keys.map { FocusKey(seasonKey(it)) },
+            gridColumns = SEASON_COLUMNS,
+            leftFlank = if (hostVisible) strips.leftSection() else null,
+            rightFlank = if (hostVisible) strips.rightSection() else null,
         )
+        val plan = DetailFocusPlanBuilder.build(SEASON_FOCUS_KEYS, state)
+        val cardViews = seasonCards.entries.associate { (id, card) -> FocusKey(seasonKey(id)) to card }
+        submitFocus(plan, preferred = wanted) { key ->
+            when (key) {
+                KEY_CHECK -> checkButton
+                KEY_RETRY -> retryButton
+                KEY_DETAIL -> detailOnlyButton
+                KEY_PLAY -> playButton
+                KEY_PICK -> pickButton
+                KEY_FAVORITE -> favoriteButton
+                KEY_SORT -> sortButton
+                KEY_PREV -> strips.prev
+                KEY_NEXT -> strips.next
+                else -> cardViews[key]
+            }
+        }
     }
 
     private companion object {
@@ -743,5 +693,16 @@ internal class SeasonPage(
         val KEY_SORT = FocusKey("series:sort")
         val KEY_PREV = FocusKey("series:prev")
         val KEY_NEXT = FocusKey("series:next")
+
+        /** 本页各焦点角色的 key（多季剧有排序键，降级态有「查看剧集详情」键）。 */
+        val SEASON_FOCUS_KEYS = DetailFocusKeys(
+            check = KEY_CHECK,
+            retry = KEY_RETRY,
+            play = KEY_PLAY,
+            pick = KEY_PICK,
+            favorite = KEY_FAVORITE,
+            sort = KEY_SORT,
+            extra = KEY_DETAIL,
+        )
     }
 }
