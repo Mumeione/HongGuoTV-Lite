@@ -12,6 +12,8 @@ import com.hongguotv.core.model.SeasonLine
 import com.hongguotv.core.model.Series
 import com.hongguotv.core.usecase.loadCatching
 import com.hongguotv.core.usecase.SeasonProgress
+import com.hongguotv.core.usecase.SingleCheckOutcome
+import com.hongguotv.core.usecase.SingleFavoriteCheck
 import com.hongguotv.lite.uikit.focus.FocusExits
 import com.hongguotv.lite.uikit.focus.FocusKey
 import com.hongguotv.lite.uikit.focus.FocusSections
@@ -237,36 +239,33 @@ internal class SeasonPage(
         checkButton.alpha = tokens.metrics.disabledAlpha
         checkNote.visibility = View.GONE
         scope.launch {
-            // 用户按的是"检查"，不能拿缓存顶：一次季线请求换来这次结果
-            val fetched = loadCatching { host.content.seasons(series.id, series) }
+            // 检查流程（拉季线 → 写回季线与检查时间 → 失败兜底）在 core 的用例里，两页共用一份。
+            // 这一页没有集数清单：记进检查时间的集数由用例从季线里当前季那一格取，缺则 0。
+            val outcome = SingleFavoriteCheck.run(
+                content = host.content,
+                favorites = host.favorites,
+                seriesKey = seriesKey,
+                series = series,
+                knownEpisodes = null,
+            )
             if (!isActive) return@launch
             checking = false
             resetCheckButton()
-            if (fetched == null) {
+            val done = outcome as? SingleCheckOutcome.Done
+            if (done == null) {
                 showCheckNote(DetailText.checkStatus(DetailText.CheckFinding.Failed))
                 return@launch
             }
-            if (fetched.seasons.size >= 2) {
-                host.favorites.rememberSeasonLine(seriesKey, fetched)
-                line = fetched
-                // 锚点本尊带着详情元数据（封面/分类/集数）：写回收藏行，旧收藏的 albumId 一起补全
-                fetched.seasons.firstOrNull { it.id == series.id }?.let {
-                    host.favorites.setCurrentSeason(seriesKey, it)
-                }
-                entry = host.favorites.entry(seriesKey)
-                anchor = entry?.series ?: anchor
-            }
-            val current = entry?.series ?: series
-            // 当前季集数就从这份季线里取；本尊不在线里时传 0 —— acknowledge 的语义是
-            // "只刷新检查时间"，不拿别的季的数字顶，否则会把一次"变小"当成确认。
-            val episodes = fetched.seasons.firstOrNull { it.id == current.id }?.episodeCount ?: 0
-            host.favorites.acknowledge(current.id, episodes, System.currentTimeMillis())
+            // 季线可能整条变了：两季以上才换掉页面上这条线（与用例的落库条件一致）
+            if (done.line.seasons.size >= 2) line = done.line
+            entry = done.entry
+            anchor = done.series
             // 季线可能整条变了：重画 hero 与季卡。光标在检查键上，刷新不抢焦（shouldRequest）。
             render()
-            val seasons = line ?: fetched
+            val seasons = line ?: done.line
             showCheckNote(
                 DetailText.seasonCheckStatus(
-                    finding = DetailText.checkFinding(seasons, current, episodes),
+                    finding = DetailText.checkFinding(seasons, done.series, done.episodes),
                     seasonCount = seasons.seasons.size,
                 ),
             )

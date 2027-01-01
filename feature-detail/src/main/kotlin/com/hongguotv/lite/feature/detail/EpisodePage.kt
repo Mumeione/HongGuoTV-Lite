@@ -17,6 +17,8 @@ import com.hongguotv.core.usecase.ResumePoint
 import com.hongguotv.core.usecase.ResumeTarget
 import com.hongguotv.core.usecase.SeasonChain
 import com.hongguotv.core.usecase.SeasonLineBackfill
+import com.hongguotv.core.usecase.SingleCheckOutcome
+import com.hongguotv.core.usecase.SingleFavoriteCheck
 import com.hongguotv.lite.uikit.focus.FocusExits
 import com.hongguotv.lite.uikit.focus.FocusKey
 import com.hongguotv.lite.uikit.focus.FocusSections
@@ -412,21 +414,26 @@ internal class EpisodePage(
         checkButton.alpha = tokens.metrics.disabledAlpha
         checkNote.visibility = View.GONE
         scope.launch {
-            // 用户按的是"检查"，不能拿缓存顶：一次季线请求换来这次结果
-            val line = loadCatching { host.content.seasons(data.series.id, data.series) }
+            // 检查流程（拉季线 → 写回季线与检查时间 → 失败兜底）在 core 的用例里，两页共用一份。
+            // 这一页手里已有详情：集数用详情这份，不拿季线里那一格顶。
+            val outcome = SingleFavoriteCheck.run(
+                content = host.content,
+                favorites = host.favorites,
+                seriesKey = entry.seriesKey,
+                series = data.series,
+                knownEpisodes = data.episodes.size,
+            )
             if (!currentCoroutineContext().isActive) return@launch
             checking = false
             checkButton.label("检查更新")
             checkButton.isEnabled = true
             checkButton.alpha = 1f
-            if (line == null) {
+            val done = outcome as? SingleCheckOutcome.Done
+            if (done == null) {
                 showCheckNote(DetailText.checkStatus(DetailText.CheckFinding.Failed))
                 return@launch
             }
-            host.favorites.rememberSeasonLine(entry.seriesKey, line)
-            // 这次查到的集数就是页面上这份：写回检查时间，顺手消掉"有新集"的未读标记
-            host.favorites.acknowledge(data.series.id, data.episodes.size, System.currentTimeMillis())
-            val status = DetailText.checkStatus(DetailText.checkFinding(line, data.series, data.episodes.size))
+            val status = DetailText.checkStatus(DetailText.checkFinding(done.line, data.series, done.episodes))
             renderHero(data)
             renderNextSeason(data)
             // 重提焦点图：这一查把键查没了时（多季剧），主操作的上/左仍绑在已 GONE 的键 id 上，
