@@ -54,8 +54,16 @@ android {
         getByName("release") {
             signingConfig = signingConfigs.getByName("delivery")
             isMinifyEnabled = true
+            // 配合 R8 移除未被引用的库资源（exo_* 控件资源与 androidx 通知模板等）。
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+    }
+
+    // 只保留简中、繁中两套库翻译：应用自身文案都在 Kotlin 代码里，被过滤的是依赖库自带的多语言资源。
+    // 打包体积每一项取舍的理由与验证依据见 docs/ARCHITECTURE.md「边界与体积纪律」。
+    androidResources {
+        localeFilters += listOf("zh-rCN", "zh-rTW")
     }
 
     compileOptions {
@@ -63,7 +71,17 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    packaging { resources.excludes += setOf("META-INF/versions/**", "META-INF/*.kotlin_module") }
+    packaging {
+        resources.excludes += setOf(
+            "META-INF/versions/**",
+            "META-INF/*.kotlin_module",
+            // 仅 OkHttp CookieJar / topPrivateDomain 会用，本项目未使用
+            "okhttp3/internal/publicsuffix/**",
+            // 调试探针清单与构建元数据，运行时不需要
+            "DebugProbesKt.bin",
+            "kotlin-tooling-metadata.json",
+        )
+    }
 
     sourceSets["main"].assets.srcDir(legalAssetsDir)
 }

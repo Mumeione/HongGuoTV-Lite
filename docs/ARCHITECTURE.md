@@ -176,3 +176,24 @@ LocalError:    Storage / Corrupt(partition)
 - 不引入大型 UI 库；新增依赖必须同时更新 `NOTICE.md`。
 - 日常验证只用 `./gradlew verify`（全模块单测 + 六模块 lint + `:app:assembleDebug`）；
   release 包只在发版时构建，版本号由 `HONGGUOTV_VERSION_NAME` / `HONGGUOTV_VERSION_CODE` 显式传入。
+
+### 包体瘦身（2027-01-01）
+
+release 包只通过构建配置瘦身，不改业务代码。配置层实测：同代码基线 `1,640,903 B` →
+`1,280,093 B`（−360,810 B，−22.0%）。改动都在 `app/build.gradle.kts`：
+
+- **库资源只保留 `zh-rCN` 与 `zh-rTW`**（`androidResources.localeFilters`）：应用自身文案都写在
+  Kotlin 代码里（资源 `values` 只有主题），被过滤的是 media3-ui 等依赖自带的多语言翻译。
+- **release 开启 `isShrinkResources`**（配合已有 `isMinifyEnabled`）：移除未被引用的库资源
+  （`exo_*` 控件资源、androidx 通知模板等）。验证依据：全仓没有 `getIdentifier` 动态取资源，
+  `R.drawable` 引用均为静态。
+- **排除三项非运行时必需资源**（`packaging.resources.excludes`）：
+
+| 排除项 | 是什么 | 为什么安全 / 验证依据 |
+| --- | --- | --- |
+| `okhttp3/internal/publicsuffix/**` | OkHttp 公共后缀表（约 41 KB） | 只有 `CookieJar` / `topPrivateDomain()` 会加载它；全仓无这两处引用，内容请求、取流、封面与更新下载都不经过该表 |
+| `DebugProbesKt.bin` | kotlinx.coroutines 调试探针清单 | 仅调试探针使用，release 不加载 |
+| `kotlin-tooling-metadata.json` | Kotlin 构建元数据 | 仅构建期工具读取 |
+
+验证：`./gradlew verify` 857 项全绿；瘦身后的 release 包在 TV_API23 实测安装启动、更新检查、
+设备注册、封面、详情、季线、V5 取流与播放均正常。以后新增排除项，按上表写清是什么、为什么安全、怎么验证。
