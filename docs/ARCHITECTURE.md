@@ -179,8 +179,9 @@ LocalError:    Storage / Corrupt(partition)
 
 ### 包体瘦身（2027-01-01）
 
-release 包只通过构建配置瘦身，不改业务代码。配置层实测：同代码基线 `1,640,903 B` →
-`1,280,093 B`（−360,810 B，−22.0%）。改动都在 `app/build.gradle.kts`：
+release 包只通过构建配置与资源换格式瘦身，不改业务代码。同代码基线 `1,640,903 B` →
+配置层后 `1,280,093 B`（−22.0%）→ 位图转 WebP 后 `1,222,232 B`（累计 −418,671 B，−25.5%）。
+配置层改动都在 `app/build.gradle.kts`：
 
 - **库资源只保留 `zh-rCN` 与 `zh-rTW`**（`androidResources.localeFilters`）：应用自身文案都写在
   Kotlin 代码里（资源 `values` 只有主题），被过滤的是 media3-ui 等依赖自带的多语言翻译。
@@ -195,5 +196,8 @@ release 包只通过构建配置瘦身，不改业务代码。配置层实测：
 | `DebugProbesKt.bin` | kotlinx.coroutines 调试探针清单 | 仅调试探针使用，release 不加载 |
 | `kotlin-tooling-metadata.json` | Kotlin 构建元数据 | 仅构建期工具读取 |
 
+此外，自有位图（`drawable-*/tv_banner` 3 张 + `mipmap-*/ic_launcher` 5 张）全部转为**无损 WebP**
+（PNG 共 101,181 B → WebP 43,232 B，解码像素与原图逐一比对一致），再省 57,949 B。
+
 验证：`./gradlew verify` 857 项全绿；瘦身后的 release 包在 TV_API23 实测安装启动、更新检查、
-设备注册、封面、详情、季线、V5 取流与播放均正常。以后新增排除项，按上表写清是什么、为什么安全、怎么验证。
+设备注册、封面、详情、季线、V5 取流与播放、桌面图标与横幅均正常。以后新增排除项，按上表写清是什么、为什么安全、怎么验证。
