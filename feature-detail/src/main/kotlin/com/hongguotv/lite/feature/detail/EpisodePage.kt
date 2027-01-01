@@ -420,6 +420,7 @@ internal class EpisodePage(
                 seriesKey = entry.seriesKey,
                 series = data.series,
                 knownEpisodes = data.episodes.size,
+                updateCurrentSeason = false,
             )
             if (!currentCoroutineContext().isActive) return@launch
             checking = false

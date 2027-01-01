@@ -46,8 +46,7 @@ internal class DeviceGate(
         } catch (error: UpstreamError) {
             if (!error.needsNewDevice) throw error
             val code = (error as UpstreamError.RiskControl).code
-            val renewed = devices.renew("risk-$code") ?: throw error
-            onIdentity(renewed)
+            if (!renew("risk-$code")) throw error
             action()
         }
     }

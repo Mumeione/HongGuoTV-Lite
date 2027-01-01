@@ -171,7 +171,7 @@ class DetailFocusPlanTest {
         pick = FocusKey("series:pick"),
         favorite = FocusKey("series:favorite"),
         sort = FocusKey("series:sort"),
-        extra = FocusKey("series:detail"),
+        detailOnly = FocusKey("series:detail"),
     )
 
     private val seasonCheck = seasonKeys.check
@@ -180,7 +180,7 @@ class DetailFocusPlanTest {
     private val seasonPick = seasonKeys.pick
     private val seasonFavorite = seasonKeys.favorite
     private val seasonSort = seasonKeys.sort!!
-    private val seasonExtra = seasonKeys.extra!!
+    private val seasonDetailOnly = seasonKeys.detailOnly!!
 
     @Test
     fun seasonReadyWithSortAndCardsWiresSortAndCardExits() {
@@ -193,7 +193,7 @@ class DetailFocusPlanTest {
                 loaded = true,
                 checkVisible = true,
                 retryVisible = false,
-                extraVisible = false,
+                detailOnlyVisible = false,
                 sortVisible = true,
                 gridKeys = cards,
                 gridColumns = 7,
@@ -242,7 +242,7 @@ class DetailFocusPlanTest {
                 loaded = true,
                 checkVisible = false,
                 retryVisible = false,
-                extraVisible = true,
+                detailOnlyVisible = true,
                 sortVisible = false,
                 gridKeys = emptyList(),
                 gridColumns = 7,
@@ -251,7 +251,7 @@ class DetailFocusPlanTest {
 
         val sections = plan.presentSections()
         assertEquals(2, sections.size)
-        assertEquals(listOf(seasonExtra), sections[0].slots)
+        assertEquals(listOf(seasonDetailOnly), sections[0].slots)
         assertEquals(listOf(seasonPlay, seasonPick, seasonFavorite), sections[1].slots)
         assertNull("检查段不出现", plan.sections[0])
         assertNull("排序段不出现", plan.sections[4])
@@ -263,7 +263,7 @@ class DetailFocusPlanTest {
         assertEquals("没有检查键：主操作按左夹住自己", seasonPlay, exits.target(seasonPlay, FocusDirection.LEFT))
         assertNull("没有检查键：主操作按上交给焦点图", exits.target(seasonPlay, FocusDirection.UP))
         assertNull("没有季卡就没有排序键的按下出口", exits.target(seasonSort, FocusDirection.DOWN))
-        assertEquals(listOf(seasonExtra, seasonPlay, seasonPick, seasonFavorite), plan.keys)
+        assertEquals(listOf(seasonDetailOnly, seasonPlay, seasonPick, seasonFavorite), plan.keys)
     }
 
     @Test
@@ -301,7 +301,7 @@ class DetailFocusPlanTest {
                 loaded = false,
                 checkVisible = false,
                 retryVisible = true,
-                extraVisible = true,
+                detailOnlyVisible = true,
                 sortVisible = false,
                 gridKeys = emptyList(),
                 gridColumns = 7,
@@ -311,10 +311,10 @@ class DetailFocusPlanTest {
         val sections = plan.presentSections()
         assertEquals(2, sections.size)
         assertEquals(listOf(seasonRetry), sections[0].slots)
-        assertEquals(listOf(seasonExtra), sections[1].slots)
+        assertEquals(listOf(seasonDetailOnly), sections[1].slots)
         assertTrue(plan.ladder.isEmpty())
         assertNull(plan.sideEntry)
-        assertEquals(listOf(seasonRetry, seasonExtra), plan.keys)
+        assertEquals(listOf(seasonRetry, seasonDetailOnly), plan.keys)
         assertTrue("加载失败态不应出现动作列", plan.sections[3] == null)
     }
 

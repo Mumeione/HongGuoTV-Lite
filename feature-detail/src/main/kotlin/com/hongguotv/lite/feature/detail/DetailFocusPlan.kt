@@ -20,7 +20,7 @@ internal data class DetailFocusKeys(
     /** 选季页的排序键；剧集详情页没有，传 null。 */
     val sort: FocusKey? = null,
     /** 选季页降级态的「查看剧集详情」键；剧集详情页没有，传 null。 */
-    val extra: FocusKey? = null,
+    val detailOnly: FocusKey? = null,
 )
 
 /**
@@ -34,7 +34,7 @@ internal data class DetailFocusState(
     val loaded: Boolean,
     val checkVisible: Boolean,
     val retryVisible: Boolean,
-    val extraVisible: Boolean = false,
+    val detailOnlyVisible: Boolean = false,
     val sortVisible: Boolean = false,
     val gridKeys: List<FocusKey> = emptyList(),
     val gridColumns: Int,
@@ -85,7 +85,7 @@ internal object DetailFocusPlanBuilder {
     fun build(keys: DetailFocusKeys, state: DetailFocusState): DetailFocusPlan {
         val actionKeys = if (state.loaded) listOf(keys.play, keys.pick, keys.favorite) else emptyList()
         val sortKey = keys.sort
-        val extraKey = keys.extra
+        val detailOnlyKey = keys.detailOnly
 
         var exits = FocusExits.NONE
         if (state.checkVisible) exits += detailCheckExits(keys.check, keys.play)
@@ -107,8 +107,8 @@ internal object DetailFocusPlanBuilder {
             sections = listOf(
                 if (state.checkVisible) FocusSections.section(listOf(keys.check), 1) else null,
                 if (state.retryVisible) FocusSections.section(listOf(keys.retry), 1) else null,
-                if (state.extraVisible && extraKey != null) FocusSections.section(listOf(extraKey), 1) else null,
-                // 动作列是竖排的：上下在键间移动（mockup 画面3 / 画面5 的右列）
+                if (state.detailOnlyVisible && detailOnlyKey != null) FocusSections.section(listOf(detailOnlyKey), 1) else null,
+                // 动作列是竖排的：上下在键间移动
                 FocusSections.section(actionKeys, 1),
                 if (state.sortVisible && sortKey != null) FocusSections.section(listOf(sortKey), 1) else null,
                 // 分集格 / 季卡被左右长条包夹（行首按左、行尾按右落到长条上）

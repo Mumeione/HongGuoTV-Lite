@@ -77,8 +77,8 @@ class FixedDeviceIdentity(private val value: DeviceSnapshot) : DeviceIdentitySou
  * 1. 启动时 [ensure]：本地没有注册结果就发一次匿名 `device_register`，成功后
  *    id / 档案 / Cookie 一起落盘；以后每次启动都读这一份，**不再注册**；
  * 2. 平台要求换设备（`needsNewDevice`）或取流 200 空体时 [renew]：换下一份平板档案 + 一对新身份。
- *    没有冷却——什么时候换、换几台由 [DeviceGate] 的两套策略决定（内容：平台码换 1 台；取流：同设备
- *    2 次空体才换、最多 2 台），本类不判断原因，只执行换新、轮换档案与失败退避；
+ *    没有冷却——什么时候换、换几台由 [DeviceGate] 按策略决定；本类不判断原因，只负责注册、
+ *    档案轮换、落盘和注册失败后的退避；
  * 3. 注册请求本身不带账号、不带签名头，模拟的是匿名游客。
  */
 class DeviceSession(

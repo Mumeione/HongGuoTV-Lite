@@ -262,23 +262,29 @@ internal class SearchPage(host: CatalogFeature) : CatalogPage(host, CatalogTab.S
             clearSuggestions()
             continueEntries = emptyList()
         }
+        searchPager.begin(clean, page)
+        // 先把加载态/清空后的状态同步画出来（与旧实现同帧：不等协程调度）
+        render()
         searchJob?.cancel()
         searchJob = scope.launch {
             // 发请求 → 写内存窗口 → 会话过期回第 1 页 → 失败归类都在 SearchPager 里；
-            // 页面只负责把结果变成提示、落焦与画面。
+            // 页面只负责把结果变成提示、落焦与画面（提示文案留在本页）。
             val outcome = searchPager.load(
                 keyword = clean,
                 filter = filter,
                 page = page,
                 ascending = settings().seasonSortAsc,
-                onStateChanged = { render() },
+                onWaitingSeasonLine = { render() },
+                onExpired = { toast("搜索已过期，已回到第 1 页") },
             )
-            if (outcome.superseded) return@launch
-            outcome.pageFailed?.let { toast(TvText.error(it)) }
-            if (outcome.expiredRestart) toast("搜索已过期，已回到第 1 页")
-            if (outcome.presented) {
-                // 窗口切到目标页后把光标交给第一张卡（用户按翻页/搜索是要看结果，不是要回搜索框）
-                preferredOnRender = model.items.firstOrNull()?.let { resultGrid.keyOf(it.id) }
+            when (outcome) {
+                SearchOutcome.Superseded -> return@launch
+                is SearchOutcome.PageFailed -> toast(TvText.error(outcome.error))
+                SearchOutcome.FirstPageFailed -> Unit
+                SearchOutcome.Presented -> {
+                    // 窗口切到目标页后把光标交给第一张卡（用户按翻页/搜索是要看结果，不是要回搜索框）
+                    preferredOnRender = model.items.firstOrNull()?.let { resultGrid.keyOf(it.id) }
+                }
             }
             render()
         }

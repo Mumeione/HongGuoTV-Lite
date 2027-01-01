@@ -102,6 +102,7 @@ class SingleFavoriteCheckTest {
         favorites: FakeFavorites,
         series: Series = series(),
         knownEpisodes: Int? = null,
+        updateCurrentSeason: Boolean = true,
     ): SingleCheckOutcome = runBlocking {
         SingleFavoriteCheck.run(
             content = content,
@@ -109,6 +110,7 @@ class SingleFavoriteCheckTest {
             seriesKey = "测试书",
             series = series,
             knownEpisodes = knownEpisodes,
+            updateCurrentSeason = updateCurrentSeason,
             clock = { at },
         )
     }
@@ -142,11 +144,13 @@ class SingleFavoriteCheckTest {
         val content = FakeContent { line }
         val favorites = FakeFavorites(entry(anchor))
 
-        val done = run(content, favorites, knownEpisodes = 104) as SingleCheckOutcome.Done
+        val done = run(content, favorites, knownEpisodes = 104, updateCurrentSeason = false) as SingleCheckOutcome.Done
 
-        // 剧集详情页手里已有详情集数：记进检查时间的是它，不是季线里那一格
+        // 剧集详情页手里已有详情集数：记进检查时间的是它，不是季线里那一格；
+        // 且剧集详情页不把锚点写回收藏行的当前季（旧行为只落季线）
         assertEquals(104, done.episodes)
         assertEquals(listOf(Triple("1", 104, at)), favorites.acknowledged)
+        assertTrue(favorites.currentSeasons.isEmpty())
     }
 
     @Test
@@ -219,6 +223,43 @@ class SingleFavoriteCheckTest {
         assertNull(done.entry)
         assertEquals(anchor, done.series)
         assertEquals(listOf(Triple("1", 90, at)), favorites.acknowledged)
+    }
+
+    @Test
+    fun episodePageModeLeavesTheFavoriteRowAloneAndAcknowledgesTheCheckedSeason() {
+        // 收藏行当前季（id=9）与正在看的这一季（id=1）不是同一季：检查只记在正在看的这一季上
+        val otherSeason = Series(id = "9", title = "测试书", season = 9, cover = "old-cover", episodeCount = 88)
+        val checked = series(id = "1", cover = "detail-cover", episodeCount = 90)
+        val line = SeasonLine(
+            listOf(
+                checked.copy(cover = "line-cover", episodeCount = 100),
+                Series(id = "2", title = "测试书第二季", season = 2, episodeCount = 104),
+            ),
+        )
+        val favorites = FakeFavorites(entry(otherSeason))
+        val content = FakeContent { line }
+
+        val done = run(content, favorites, series = checked, knownEpisodes = 104, updateCurrentSeason = false) as SingleCheckOutcome.Done
+
+        assertEquals("两季以上仍要落季线", "测试书" to line, favorites.remembered.single())
+        assertTrue("剧集详情页不改写收藏行的当前季", favorites.currentSeasons.isEmpty())
+        assertEquals("收藏行保持原样", otherSeason, done.entry?.series)
+        assertEquals("确认记在正在检查的那一季上", listOf(Triple("1", 104, at)), favorites.acknowledged)
+        assertEquals(104, done.episodes)
+    }
+
+    @Test
+    fun seasonPageModeAcknowledgesTheLineCellOfTheCheckedSeason() {
+        val checked = series(id = "1", episodeCount = 90)
+        val line = SeasonLine(listOf(checked.copy(episodeCount = 100), Series(id = "2", title = "测试书第二季", season = 2)))
+        val favorites = FakeFavorites(entry(checked))
+        val content = FakeContent { line }
+
+        val done = run(content, favorites, knownEpisodes = null, updateCurrentSeason = true) as SingleCheckOutcome.Done
+
+        assertEquals("选季页把锚点写回当前季", "1", favorites.currentSeasons.single().second.id)
+        assertEquals(100, done.episodes)
+        assertEquals(listOf(Triple("1", 100, at)), favorites.acknowledged)
     }
 
     @Test

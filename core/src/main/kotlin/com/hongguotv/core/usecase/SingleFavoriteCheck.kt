@@ -19,7 +19,7 @@ sealed interface SingleCheckOutcome {
     data class Done(
         /** 本次拿到的季线（原样交回：页面上面那份 `line` 只在两季以上时才会换成它）。 */
         val line: SeasonLine,
-        /** 写回之后这一部的锚点：收藏行有更新时取刷新后的作品，否则就是传入的那一季。 */
+        /** 写回之后收藏行里的锚点作品；收藏行不存在时就是传入的那一季。 */
         val series: Series,
         /** 记进 `acknowledge` 的集数；0 = 只刷新检查时间（集数未知，不拿别的季顶）。 */
         val episodes: Int,
@@ -36,10 +36,12 @@ sealed interface SingleCheckOutcome {
  * - 单部检查是用户按了一次键、要一个答案：固定问一次季线（`seasons()` 在锚点缺专辑证据时
  *   自己会补详情），所以单季剧也能当场发现「刚上线了第二季」。
  *
- * 写回与整轮检查共用同一份落库约定：两季以上才落季线；锚点本尊在季线里时把它的最新元数据
- * 写回收藏行；`acknowledge` 记下检查时间与这次已知的集数。集数来源由入口决定：
- * 详情页给页面已有的详情集数（[knownEpisodes] 非 null），选季页不给（取季线里当前季那一格，
- * 缺则 0）。失败兜底同页面加载口径：取消原样抛出，其余 Exception 归为 [SingleCheckOutcome.Failed]。
+ * 写回与整轮检查共用同一份落库约定：两季以上才落季线；`acknowledge` 记在**本次检查的那一季**
+ * （传入的 [Series]）上，旧收藏行指向别的季也不会写偏。集数来源由入口决定：详情页给页面已有的
+ * 详情集数（[knownEpisodes] 非 null），选季页不给（取季线里本次所查那一季的那一格，缺则 0）。
+ * 是否把季线里的锚点写回收藏行当前季由 [updateCurrentSeason] 决定（选季页需要，剧集详情页不做）。
+ * 兜底只覆盖季线请求：取消原样抛出，其余 Exception 归为 [SingleCheckOutcome.Failed]；
+ * 写回阶段的异常不在这里吞（与页面原实现一致）。
  */
 object SingleFavoriteCheck {
     suspend fun run(
@@ -48,21 +50,24 @@ object SingleFavoriteCheck {
         seriesKey: String,
         series: Series,
         knownEpisodes: Int?,
+        /** 选季页 = true：把季线里锚点那一格的元数据写回收藏行当前季；剧集详情页 = false（旧行为只落季线）。 */
+        updateCurrentSeason: Boolean,
         clock: () -> Long = System::currentTimeMillis,
     ): SingleCheckOutcome {
         // 用户按的是「检查」，不能拿缓存顶：一次季线请求换来这次结果
         val line = loadCatching { content.seasons(series.id, series) } ?: return SingleCheckOutcome.Failed
         if (line.seasons.size >= 2) {
             favorites.rememberSeasonLine(seriesKey, line)
-            // 锚点本尊带着详情元数据（封面 / 分类 / 集数）：写回收藏行，旧收藏的 albumId 一起补全
-            line.seasons.firstOrNull { it.id == series.id }?.let {
-                favorites.setCurrentSeason(seriesKey, it)
+            if (updateCurrentSeason) {
+                // 锚点本尊带着详情元数据（封面 / 分类 / 集数）：写回收藏行，旧收藏的 albumId 一起补全
+                line.seasons.firstOrNull { it.id == series.id }?.let {
+                    favorites.setCurrentSeason(seriesKey, it)
+                }
             }
         }
         val refreshed = favorites.entry(seriesKey)
-        val anchor = refreshed?.series ?: series
-        val episodes = knownEpisodes ?: line.seasons.firstOrNull { it.id == anchor.id }?.episodeCount ?: 0
-        favorites.acknowledge(anchor.id, episodes, clock())
-        return SingleCheckOutcome.Done(line = line, series = anchor, episodes = episodes, entry = refreshed)
+        val episodes = knownEpisodes ?: line.seasons.firstOrNull { it.id == series.id }?.episodeCount ?: 0
+        favorites.acknowledge(series.id, episodes, clock())
+        return SingleCheckOutcome.Done(line = line, series = refreshed?.series ?: series, episodes = episodes, entry = refreshed)
     }
 }

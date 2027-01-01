@@ -245,6 +245,7 @@ internal class SeasonPage(
                 seriesKey = seriesKey,
                 series = series,
                 knownEpisodes = null,
+                updateCurrentSeason = true,
             )
             if (!isActive) return@launch
             checking = false
@@ -642,7 +643,7 @@ internal class SeasonPage(
             loaded = series != null,
             checkVisible = checkButton.visibility == View.VISIBLE,
             retryVisible = retryButton.visibility == View.VISIBLE,
-            extraVisible = detailOnlyButton.visibility == View.VISIBLE,
+            detailOnlyVisible = detailOnlyButton.visibility == View.VISIBLE,
             sortVisible = seasonHeader.visibility == View.VISIBLE,
             gridKeys = seasonCards.keys.map { FocusKey(seasonKey(it)) },
             gridColumns = SEASON_COLUMNS,
@@ -702,7 +703,7 @@ internal class SeasonPage(
             pick = KEY_PICK,
             favorite = KEY_FAVORITE,
             sort = KEY_SORT,
-            extra = KEY_DETAIL,
+            detailOnly = KEY_DETAIL,
         )
     }
 }

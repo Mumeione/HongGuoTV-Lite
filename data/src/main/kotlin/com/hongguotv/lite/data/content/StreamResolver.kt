@@ -28,9 +28,9 @@ import org.json.JSONObject
  * 单独成类是为了把取流的失败链（限流退避、网络换备源、解析）与
  * [ContentRepository] 的其余部分（搜索、详情、季线）分开。
  *
- * 一次性尝试 = 发一次 V5 取流请求。空体（200 + 空 body）同设备连试 2 次仍空才换设备（最多 2 台）
- * 的规则在 [DeviceGate.stream]；限流按退避重发同一份已签名请求（总窗 10 秒）；结构 / HTTP（非 429）/
- * 业务码不重试、不换设备。网络抖动只影响这一次，换备源重签一次（退避预算共用）。
+ * 一次性尝试 = 发一次 V5 取流请求。空体重试与换设备交给 [DeviceGate.stream]（本类不判断何时换）；
+ * 限流按退避重发同一份已签名请求（总窗 10 秒）；结构 / HTTP（非 429）/ 业务码不重试、不换设备。
+ * 网络抖动只影响这一次，换备源重签一次（退避预算共用）。
  */
 internal class StreamResolver(
     private val http: HttpTransport,
@@ -51,9 +51,10 @@ internal class StreamResolver(
      * 空体同设备重试 / 换设备与平台码换新的次数上限都交给 [DeviceGate.stream]；
      * 这里只准备「一次尝试」：[fetch] 自带限流退避与网络换备源。
      */
-    suspend fun stream(vid: String, maxHeight: Int): StreamInfo {
+    suspend fun stream(vid: String, maxHeight: Int): StreamInfo = gate.stream {
+        // 校验放在门卫 ensure 身份之后，与旧实现（withDevice 内先 ensure 再校验）顺序一致
         require(SeriesIds.ID.matches(vid)) { "剧集 id 无效：$vid" }
-        return gate.stream { fetch(vid, maxHeight) }
+        fetch(vid, maxHeight)
     }
 
     /** 发一次 V5 取流（主 host 连不通时换备源重签一次；HTTP 错不换）。 */
