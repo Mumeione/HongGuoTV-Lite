@@ -61,7 +61,6 @@ android {
     }
 
     // 只保留简中、繁中两套库翻译：应用自身文案都在 Kotlin 代码里，被过滤的是依赖库自带的多语言资源。
-    // 打包体积每一项取舍的理由与验证依据见 docs/ARCHITECTURE.md「边界与体积纪律」。
     androidResources {
         localeFilters += listOf("zh-rCN", "zh-rTW")
     }
@@ -75,9 +74,7 @@ android {
         resources.excludes += setOf(
             "META-INF/versions/**",
             "META-INF/*.kotlin_module",
-            // 仅 OkHttp CookieJar / topPrivateDomain 会用，本项目未使用
             "okhttp3/internal/publicsuffix/**",
-            // 调试探针清单与构建元数据，运行时不需要
             "DebugProbesKt.bin",
             "kotlin-tooling-metadata.json",
         )

@@ -177,37 +177,25 @@ LocalError:    Storage / Corrupt(partition)
 - 日常验证只用 `./gradlew verify`（全模块单测 + 六模块 lint + `:app:assembleDebug`）；
   release 包只在发版时构建，版本号由 `HONGGUOTV_VERSION_NAME` / `HONGGUOTV_VERSION_CODE` 显式传入。
 
-### 包体瘦身（2027-01-01）
-
-同代码基线 `1,640,903 B` → 配置层后 `1,280,093 B`（−22.0%）→ 位图转 WebP 后
-`1,222,232 B`（−25.5%）→ 去掉 media3-ui 后 `959,683 B`（累计 −681,220 B，−41.5%）。
-前两步只改构建配置与资源格式；最后一步只动 `feature-player` 的播放画面实现。
-配置层改动都在 `app/build.gradle.kts`：
+### 包体瘦身口径
 
 - **库资源只保留 `zh-rCN` 与 `zh-rTW`**（`androidResources.localeFilters`）：应用自身文案都写在
-  Kotlin 代码里（资源 `values` 只有主题），被过滤的是 media3-ui 等依赖自带的多语言翻译。
+  Kotlin 代码里（资源 `values` 只有主题），被过滤的是依赖库自带的多语言翻译。
 - **release 开启 `isShrinkResources`**（配合已有 `isMinifyEnabled`）：移除未被引用的库资源
   （`exo_*` 控件资源、androidx 通知模板等）。验证依据：全仓没有 `getIdentifier` 动态取资源，
   `R.drawable` 引用均为静态。
-- **排除三项非运行时必需资源**（`packaging.resources.excludes`）：
+- **排除三项非运行时必需资源**（`app/build.gradle.kts` 的 `packaging.resources.excludes`）：
 
 | 排除项 | 是什么 | 为什么安全 / 验证依据 |
 | --- | --- | --- |
-| `okhttp3/internal/publicsuffix/**` | OkHttp 公共后缀表（约 41 KB） | 只有 `CookieJar` / `topPrivateDomain()` 会加载它；全仓无这两处引用，内容请求、取流、封面与更新下载都不经过该表 |
-| `DebugProbesKt.bin` | kotlinx.coroutines 调试探针清单 | 仅调试探针使用，release 不加载 |
-| `kotlin-tooling-metadata.json` | Kotlin 构建元数据 | 仅构建期工具读取 |
+| `okhttp3/internal/publicsuffix/**` | OkHttp 公共后缀表（约 41 KB） | 只有 `CookieJar` / `topPrivateDomain()` 会加载它；全仓无这两处引用，内容请求、取流、封面与更新下载都不经过该表；移除后更新检查、设备注册、封面与取流回归通过 |
+| `DebugProbesKt.bin` | kotlinx.coroutines 调试探针清单 | 只有引入 `kotlinx-coroutines-debug` 并主动安装探针时才会读取；本工程不依赖该库、运行代码无 `DebugProbes` 引用，移除后 `verify` 与 TV_API23 启动、播放通过 |
+| `kotlin-tooling-metadata.json` | Kotlin 构建元数据（记录构建工具版本） | 仅 Gradle/Kotlin 构建工具读取，包内无运行时引用；移除后 `verify` 与 TV_API23 启动通过 |
 
-此外，自有位图（`drawable-*/tv_banner` 3 张 + `mipmap-*/ic_launcher` 5 张）全部转为**无损 WebP**
-（PNG 共 101,181 B → WebP 43,232 B，解码像素与原图逐一比对一致），再省 57,949 B。
+- **自有位图用无损 WebP**：`tv_banner` 3 张、`ic_launcher` 5 张（解码像素与原图逐一比对一致）。
+- **播放画面自持**：`feature-player/PlayerSurface` 用 SurfaceView + 首帧黑遮罩 + `ProgressBar` 实现画面显示，
+  比例算术在 `VideoFrameSize.kt`（`VideoFrameSizeTest` 覆盖三档模式与容差）；`ExoPlayerEngine` 通过
+  `Player.setVideoSurfaceView` 绑定，只依赖 `media3-exoplayer`，不再引入 `media3-ui` 及其传递依赖
+  `recyclerview` / `customview`。`media3` 仍只出现在 `ExoPlayerEngine` 与 `StreamDataSource` 两个适配文件里。
 
-最后，**去掉 media3-ui**：播放画面只用到它的四条窄行为（黑底、缓冲转圈、FIT / ZOOM / FILL 比例、
-切集保留末帧），改由 `feature-player/PlayerSurface` 自持（SurfaceView + 首帧前黑遮罩 + `ProgressBar`，
-比例算术在 `VideoFrameSize.kt`，`VideoFrameSizeTest` 覆盖三档模式与兜底）；`ExoPlayerEngine` 用
-`Player.setVideoSurfaceView` 绑定，仍只依赖 `media3-exoplayer`。`recyclerview` / `customview` 两个
-传递依赖随 `media3-ui` 消失，包内 `exo_*` 资源与控件资源表清零（APK 条目 233 → 50，`resources.arsc`
-41.8 KB → 8.4 KB）。`media3` 仍只出现在 `ExoPlayerEngine` 与 `StreamDataSource` 两个适配文件里。
-
-验证：`./gradlew verify` 865 项全绿；瘦身后的 release 包在 TV_API23 实测安装启动、更新检查、
-设备注册、封面、详情、季线、V5 取流与播放（起播、上下键切集旧帧保留）、桌面图标与横幅均正常。
-三档画面比例由 `VideoFrameSizeTest` 覆盖（现有片源为 16:9，与屏幕同比例时三档观感一致）。
-以后新增排除项，按上表写清是什么、为什么安全、怎么验证。
+新增排除项时，在表内写清是什么、为什么安全、验证依据。

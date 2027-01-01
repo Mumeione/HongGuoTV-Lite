@@ -102,7 +102,7 @@ interface EngineListener {
 
 /**
  * 播放实现的接缝。**只用纯类型**（`Long`/`Float`/枚举/`MediaStream`），
- * media3 只出现在 `ExoPlayerEngine` 与 `StreamDataSource` 两个适配文件里——这是"换播放器不动状态机"的前提。
+ * 换播放器实现时状态机、侧栏与按键表一行都不用动。
  */
 interface PlaybackEngine {
     fun setListener(listener: EngineListener?)

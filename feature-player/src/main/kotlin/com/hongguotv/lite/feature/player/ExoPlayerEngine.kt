@@ -36,13 +36,12 @@ internal fun isDecodeFailure(errorCode: Int): Boolean = errorCode in DECODE_ERRO
  * 两处按设备能力分档（老盒子内存小）：缓冲窗口与目标字节都调小，
  * 否则 512MB 的设备会在起播时被自己的缓冲区顶穿。
  *
- * 画面之上**不放任何常驻控件**：选集与设置全在 MENU 侧栏里；画面视图由 [PlayerSurface] 自持
- * （黑底、转圈、比例布局、首帧前黑遮罩），不再依赖 media3-ui 的 `PlayerView`。
+ * 画面之上**不放任何常驻控件**：选集与设置全在 MENU 侧栏里；画面视图由 [PlayerSurface] 自持。
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class ExoPlayerEngine(context: Context, tokens: Tokens) : PlaybackEngine {
 
-    private val surface = PlayerSurface(context)
+    private val playerSurface = PlayerSurface(context)
     private val player: ExoPlayer
     private var listener: EngineListener? = null
     private var stream: MediaStream? = null
@@ -66,7 +65,7 @@ internal class ExoPlayerEngine(context: Context, tokens: Tokens) : PlaybackEngin
         val enginePlayer = ExoPlayer.Builder(context, renderers).setLoadControl(loadControl).build()
         player = enginePlayer
         // 画面整页只建一次并直接绑到引擎：切集不换 Surface，旧帧才能留在画面上
-        player.setVideoSurfaceView(surface.surfaceView())
+        player.setVideoSurfaceView(playerSurface.surfaceView())
         player.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -117,34 +116,44 @@ internal class ExoPlayerEngine(context: Context, tokens: Tokens) : PlaybackEngin
             }
 
             override fun onRenderedFirstFrame() {
-                surface.onFirstFrame()
+                playerSurface.onFirstFrame()
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
-                // 与 PlayerView 口径一致：IDLE 时的旧尺寸不参与布局；宽/高为 0 按未知处理
+                // IDLE 时的旧尺寸不参与布局；宽/高为 0 视为尺寸未知
                 if (videoSize == VideoSize.UNKNOWN || player.playbackState == Player.STATE_IDLE) return
                 val aspect = if (videoSize.width == 0 || videoSize.height == 0) {
-                    0f
+                    null
                 } else {
                     videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
                 }
-                surface.setVideoAspectRatio(aspect)
+                playerSurface.setVideoAspectRatio(aspect)
             }
         })
     }
 
     /** 无感切集的缓冲指示兜底：超时把转圈恢复成常开。 */
     private val restoreBuffering = Runnable {
-        bufferingAllowed = true
-        updateBuffering()
+        setBufferingAllowed(true)
     }
 
     /** 画面视图。由页面负责挂到树上、以及 `keepScreenOn`。 */
-    fun view(): View = surface
+    fun view(): View = playerSurface
 
-    /** 转圈只在「允许显示且播放器处于缓冲中」时出现（与 PlayerView 的 SHOW_BUFFERING_ALWAYS 一致）。 */
+    /** 取消无感计时并设置转圈开关，立即刷新转圈显隐。 */
+    private fun resetBuffering(allowed: Boolean) {
+        playerSurface.removeCallbacks(restoreBuffering)
+        setBufferingAllowed(allowed)
+    }
+
+    private fun setBufferingAllowed(allowed: Boolean) {
+        bufferingAllowed = allowed
+        updateBuffering()
+    }
+
+    /** 转圈只在「允许显示且播放器处于缓冲中」时出现。 */
     private fun updateBuffering() {
-        surface.showBuffering(bufferingAllowed && player.playbackState == Player.STATE_BUFFERING)
+        playerSurface.showBuffering(bufferingAllowed && player.playbackState == Player.STATE_BUFFERING)
     }
 
     override fun setListener(listener: EngineListener?) {
@@ -158,11 +167,9 @@ internal class ExoPlayerEngine(context: Context, tokens: Tokens) : PlaybackEngin
         // 无感切集：上一集最后一帧留在画面上，同时把缓冲转圈压掉。
         // 只压 1.2 秒——预取的数据万一被换出、还得走网络，转圈该回来就回来，
         // 不能让用户对着一帧静止画面干等（旧实现同口径）。
-        surface.removeCallbacks(restoreBuffering)
-        bufferingAllowed = !seamless
-        updateBuffering()
+        resetBuffering(!seamless)
         if (seamless) {
-            surface.postDelayed(restoreBuffering, SEAMLESS_BUFFERING_MS)
+            playerSurface.postDelayed(restoreBuffering, SEAMLESS_BUFFERING_MS)
         }
         val source = ProgressiveMediaSource.Factory { StreamDataSource(stream) }
             .createMediaSource(
@@ -194,13 +201,11 @@ internal class ExoPlayerEngine(context: Context, tokens: Tokens) : PlaybackEngin
     }
 
     override fun setFrame(mode: FrameMode) {
-        surface.setFrame(mode)
+        playerSurface.setFrame(mode)
     }
 
     override fun stop() {
-        surface.removeCallbacks(restoreBuffering)
-        bufferingAllowed = true
-        updateBuffering()
+        resetBuffering(true)
         player.stop()
         player.clearMediaItems()
         stream?.close()
@@ -209,9 +214,9 @@ internal class ExoPlayerEngine(context: Context, tokens: Tokens) : PlaybackEngin
     }
 
     override fun release() {
-        surface.removeCallbacks(restoreBuffering)
+        playerSurface.removeCallbacks(restoreBuffering)
         player.stop()
-        player.clearVideoSurfaceView(surface.surfaceView())
+        player.clearVideoSurfaceView(playerSurface.surfaceView())
         player.release()
         stream?.close()
         stream = null
