@@ -179,8 +179,9 @@ LocalError:    Storage / Corrupt(partition)
 
 ### 包体瘦身（2027-01-01）
 
-release 包只通过构建配置与资源换格式瘦身，不改业务代码。同代码基线 `1,640,903 B` →
-配置层后 `1,280,093 B`（−22.0%）→ 位图转 WebP 后 `1,222,232 B`（累计 −418,671 B，−25.5%）。
+同代码基线 `1,640,903 B` → 配置层后 `1,280,093 B`（−22.0%）→ 位图转 WebP 后
+`1,222,232 B`（−25.5%）→ 去掉 media3-ui 后 `959,683 B`（累计 −681,220 B，−41.5%）。
+前两步只改构建配置与资源格式；最后一步只动 `feature-player` 的播放画面实现。
 配置层改动都在 `app/build.gradle.kts`：
 
 - **库资源只保留 `zh-rCN` 与 `zh-rTW`**（`androidResources.localeFilters`）：应用自身文案都写在
@@ -199,5 +200,14 @@ release 包只通过构建配置与资源换格式瘦身，不改业务代码。
 此外，自有位图（`drawable-*/tv_banner` 3 张 + `mipmap-*/ic_launcher` 5 张）全部转为**无损 WebP**
 （PNG 共 101,181 B → WebP 43,232 B，解码像素与原图逐一比对一致），再省 57,949 B。
 
-验证：`./gradlew verify` 857 项全绿；瘦身后的 release 包在 TV_API23 实测安装启动、更新检查、
-设备注册、封面、详情、季线、V5 取流与播放、桌面图标与横幅均正常。以后新增排除项，按上表写清是什么、为什么安全、怎么验证。
+最后，**去掉 media3-ui**：播放画面只用到它的四条窄行为（黑底、缓冲转圈、FIT / ZOOM / FILL 比例、
+切集保留末帧），改由 `feature-player/PlayerSurface` 自持（SurfaceView + 首帧前黑遮罩 + `ProgressBar`，
+比例算术在 `VideoFrameSize.kt`，`VideoFrameSizeTest` 覆盖三档模式与兜底）；`ExoPlayerEngine` 用
+`Player.setVideoSurfaceView` 绑定，仍只依赖 `media3-exoplayer`。`recyclerview` / `customview` 两个
+传递依赖随 `media3-ui` 消失，包内 `exo_*` 资源与控件资源表清零（APK 条目 233 → 50，`resources.arsc`
+41.8 KB → 8.4 KB）。`media3` 仍只出现在 `ExoPlayerEngine` 与 `StreamDataSource` 两个适配文件里。
+
+验证：`./gradlew verify` 865 项全绿；瘦身后的 release 包在 TV_API23 实测安装启动、更新检查、
+设备注册、封面、详情、季线、V5 取流与播放（起播、上下键切集旧帧保留）、桌面图标与横幅均正常。
+三档画面比例由 `VideoFrameSizeTest` 覆盖（现有片源为 16:9，与屏幕同比例时三档观感一致）。
+以后新增排除项，按上表写清是什么、为什么安全、怎么验证。
