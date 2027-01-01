@@ -78,6 +78,11 @@ app               壳：Activity、导航、依赖组装
 - **宿主持有唯一的主线程作用域**（`AppGraph` 建、`onDestroy` 取消）。feature 收到的 `scope`
   都是它；写进度、写设置这类「必须活过页面」的动作挂它上面。
 
+搜索/翻页的流程属于 `feature-catalog/SearchPager`（不碰 View）：首页清空与加载态、内存窗口、
+缺页按序补拉、完整剧名命中锚点后补季线聚合（失败静默回退）、`SearchSessionExpired` 清空回第 1 页、
+首页失败写 `SearchModel.error` 与翻页失败只回 `pageFailed` 的分类都在这里；`SearchPage` 只负责
+输入框/联想/卡片与「把结果变成 toast、落焦和渲染」。`ContentPort.search` 与仓库里的游标/TTL 规则不动。
+
 ## 焦点状态归属
 
 - **光标位置归 feature，不归页面**：目录页按 tab、详情页按页面标识存在 feature 层

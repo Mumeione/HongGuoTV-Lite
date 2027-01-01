@@ -33,7 +33,6 @@ import com.hongguotv.lite.uikit.ui.TvChip
 import com.hongguotv.lite.uikit.ui.TvInput
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -48,6 +47,7 @@ import kotlinx.coroutines.launch
 internal class SearchPage(host: CatalogFeature) : CatalogPage(host, CatalogTab.SEARCH) {
 
     private val model = host.searchModel
+    private val searchPager = SearchPager(host.content, model)
 
     private val filterChips = mutableListOf<TvChip>()
     private lateinit var input: TvInput
@@ -242,12 +242,10 @@ internal class SearchPage(host: CatalogFeature) : CatalogPage(host, CatalogTab.S
     }
 
     /**
-     * 搜索 / 翻页。
+     * 搜索 / 翻页的入口：整理输入框与联想状态后，把流程交给 [SearchPager]。
      *
-     * [page] > 1 是翻页：**不清空当前页**，窗口数据在手就纯内存切换；
-     * 缺数据才按序补拉服务端，失败也只提示、不把用户手里的结果换成一屏错误。
-     * 第 1 页是新搜索，按旧口径清空并进入加载态；完整剧名命中锚点后
-     * 追加一次季线请求做聚合（失败静默回退网页结果）。
+     * [page] > 1 是翻页：**不清空当前页**，窗口数据在手就纯内存切换；缺数据才按序补拉服务端。
+     * 第 1 页是新搜索，清空旧结果并进入加载态。提示文案、落焦与重画留在本页。
      */
     private fun runSearch(keyword: String, filter: ContentFilter = settings().filter, page: Int = 1) {
         val clean = keyword.trim()
@@ -256,97 +254,34 @@ internal class SearchPage(host: CatalogFeature) : CatalogPage(host, CatalogTab.S
             input.setText(clean)
             input.setSelection(clean.length)
         }
-        val firstPage = page <= 1
         // 翻页时不动输入区：用户只是翻结果，键盘与候选词保持原样
-        if (firstPage) {
+        if (page <= 1) {
             // setText 会触发联想防抖：这次搜索不需要联想词，按掉它
             suggestJob?.cancel()
             hideKeyboard()
             clearSuggestions()
-            model.clearResult()
             continueEntries = emptyList()
         }
-        model.keyword = clean
-        model.loading = true
-        render()
-
         searchJob?.cancel()
         searchJob = scope.launch {
-            // 翻页途中搜索会话过期会回到第 1 页重搜：之后按"第 1 页失败"的规则展示错误
-            var asFirstPage = firstPage
-            try {
-                if (firstPage) {
-                    loadFirstPage(clean, filter)
-                } else {
-                    try {
-                        // 翻页：窗口缺数据才补拉（按服务端顺序，去重要求前面的页在场）
-                        while (!model.hasWindow(page)) {
-                            val next = model.nextServerPage() ?: break
-                            val fetched = host.content.search(clean, filter, next)
-                            if (model.keyword != clean) return@launch
-                            model.absorb(fetched)
-                        }
-                        presentAndRender(page)
-                    } catch (expired: UpstreamError.SearchSessionExpired) {
-                        if (model.keyword != clean) return@launch
-                        // App 搜索的翻页凭据只在短时间内有效：过期就回到第 1 页重搜，不把当前页换成错误
-                        asFirstPage = true
-                        toast("搜索已过期，已回到第 1 页")
-                        model.clearResult()
-                        model.keyword = clean
-                        loadFirstPage(clean, filter)
-                    }
-                }
-            } catch (error: UpstreamError) {
-                if (model.keyword != clean) return@launch
-                if (asFirstPage) {
-                    model.error = error
-                } else {
-                    // 翻页失败：保留当前页，只提示一句。换成一屏错误等于把用户已看到的结果扔掉
-                    toast(TvText.error(error))
-                }
-            } finally {
-                // 取消时不要回写视图：页面可能已经被切换掉。
-                // 成功路径已在提交前清掉 loading，这里不再多画一帧。
-                if (isActive && model.loading) {
-                    model.loading = false
-                    render()
-                }
+            // 发请求 → 写内存窗口 → 会话过期回第 1 页 → 失败归类都在 SearchPager 里；
+            // 页面只负责把结果变成提示、落焦与画面。
+            val outcome = searchPager.load(
+                keyword = clean,
+                filter = filter,
+                page = page,
+                ascending = settings().seasonSortAsc,
+                onStateChanged = { render() },
+            )
+            if (outcome.superseded) return@launch
+            outcome.pageFailed?.let { toast(TvText.error(it)) }
+            if (outcome.expiredRestart) toast("搜索已过期，已回到第 1 页")
+            if (outcome.presented) {
+                // 窗口切到目标页后把光标交给第一张卡（用户按翻页/搜索是要看结果，不是要回搜索框）
+                preferredOnRender = model.items.firstOrNull()?.let { resultGrid.keyOf(it.id) }
             }
-        }
-    }
-
-    /**
-     * 第 1 页：取结果 → 完整剧名命中锚点则补季线聚合（失败静默回退结果）→ 一次性提交窗口。
-     *
-     * 先提交结果再替换成季线，用户会看到"卡一下、少了很多选项"；命中锚点说明这条搜索的
-     * 目的就是只看这部剧，中间的杂项不必上屏。只捕 UpstreamError 不用 runCatching：取消必须原样传播。
-     * 单季剧（<2 季）没有"线"可言，保持搜索结果。
-     */
-    private suspend fun loadFirstPage(clean: String, filter: ContentFilter) {
-        val result = host.content.search(clean, filter, 1)
-        if (model.keyword != clean) return
-        model.absorb(result)
-        val anchor = model.anchor()
-        if (anchor != null) {
             render()
-            val line = try {
-                host.content.seasons(anchor.id, anchor)
-            } catch (error: UpstreamError) {
-                null
-            }
-            if (model.keyword != clean) return
-            if (line != null && line.seasons.size >= 2) model.setSeasonLine(line.seasons)
         }
-        model.loading = false
-        presentAndRender(1)
-    }
-
-    /** 窗口切到 [target]、光标交给第一张卡（用户按翻页/搜索是要看结果，不是要回到搜索框）。 */
-    private fun presentAndRender(target: Int) {
-        model.present(target, settings().seasonSortAsc)
-        preferredOnRender = model.items.firstOrNull()?.let { resultGrid.keyOf(it.id) }
-        render()
     }
 
     /** 翻页：上一页/下一页；数据在手就只做内存滑窗，缺数据才走 [runSearch] 的补拉路径。 */
